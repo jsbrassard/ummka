@@ -2840,6 +2840,9 @@ test("passes the canonical installation and closes the exact native handle", asy
   expect("readSavedComposerPreferences" in connection).toBe(false);
   expect("readRecentEmoji" in connection).toBe(false);
   expect("rememberRecentEmoji" in connection).toBe(false);
+  expect("readGifFavorites" in connection).toBe(false);
+  expect("addGifFavorite" in connection).toBe(false);
+  expect("removeGifFavorite" in connection).toBe(false);
   expect("updateEmojiTonePreference" in connection).toBe(false);
   expect("readRecentTeamSearches" in connection).toBe(false);
   expect("rememberTeamSearch" in connection).toBe(false);
@@ -3248,6 +3251,7 @@ test("opens a native account by installation and user ID", async () => {
   );
   expect(Object.keys(connection).sort()).toEqual([
     "acquireOriginal",
+    "addGifFavorite",
     "addOwnPostAcknowledgement",
     "addOwnReaction",
     "addTeamMembers",
@@ -3357,6 +3361,7 @@ test("opens a native account by installation and user ID", async () => {
     "readFollowedThreadState",
     "readFollowedThreadTotals",
     "readFollowedThreads",
+    "readGifFavorites",
     "readGroupLinkDestination",
     "readGuestInviteChannelPolicies",
     "readGuestInvitePublicChannelEligibility",
@@ -3451,6 +3456,7 @@ test("opens a native account by installation and user ID", async () => {
     "rememberRecentManualSchedule",
     "rememberTeamSearch",
     "removeCustomCategory",
+    "removeGifFavorite",
     "removeOwnPostAcknowledgement",
     "removeOwnReaction",
     "removeTeamIcon",
@@ -3606,6 +3612,44 @@ test("recent emoji IPC uses the exact canonical variant and the current account 
     );
   }
   expect(ipc).toHaveBeenCalledTimes(6);
+});
+
+test("GIF favorite IPC sends only a valid GIPHY ID with the current account handle", async () => {
+  ipc.mockResolvedValueOnce(31);
+  const account = await openAccountRestConnection(
+    "https://chat.example.test/mm",
+    "u".repeat(26),
+  );
+  await account.addGifFavorite("xT4uQulxzV39haRFjG");
+  expect(ipc).toHaveBeenLastCalledWith("add_gif_favorite", {
+    rid: 31,
+    id: "xT4uQulxzV39haRFjG",
+  });
+  await account.removeGifFavorite("xT4uQulxzV39haRFjG");
+  expect(ipc).toHaveBeenLastCalledWith("remove_gif_favorite", {
+    rid: 31,
+    id: "xT4uQulxzV39haRFjG",
+  });
+  ipc.mockResolvedValueOnce(["b", "a"]);
+  await expect(account.readGifFavorites()).resolves.toEqual(["b", "a"]);
+  expect(ipc).toHaveBeenLastCalledWith("read_gif_favorites", { rid: 31 });
+  for (const id of ["", "a,b", "../x", "a".repeat(65)]) {
+    await expect(account.addGifFavorite(id)).rejects.toThrow(
+      "Invalid GIPHY ID",
+    );
+    await expect(account.removeGifFavorite(id)).rejects.toThrow(
+      "Invalid GIPHY ID",
+    );
+  }
+  ipc.mockRejectedValueOnce("gif_favorite_limit");
+  await expect(account.addGifFavorite("full")).rejects.toBe(
+    "gif_favorite_limit",
+  );
+  expect(ipc).toHaveBeenCalledTimes(5);
+  await account.close();
+  await expect(account.addGifFavorite("late")).rejects.toBe(
+    "unknown_connection",
+  );
 });
 
 test("a late emoji selection cannot write through the retired account", async () => {

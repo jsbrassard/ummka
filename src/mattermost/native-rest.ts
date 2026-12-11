@@ -209,6 +209,7 @@ import {
   type CommandIntent,
   executeSavedCommand,
 } from "./execute-saved-command.ts";
+import { isGifId } from "./giphy.ts";
 import {
   clearImageDisclosure,
   disclosureScope,
@@ -4012,6 +4013,25 @@ export async function openAccountRestConnection(
           rid,
           choice: canonical,
         });
+      });
+    },
+    readGifFavorites() {
+      return readWhileOpen(() =>
+        invoke<string[]>("read_gif_favorites", { rid }),
+      );
+    },
+    addGifFavorite(id: string) {
+      return withAccountLifetime(async (active) => {
+        if (!isGifId(id)) throw new TypeError("Invalid GIPHY ID.");
+        active.throwIfAborted();
+        return invoke<void>("add_gif_favorite", { rid, id });
+      });
+    },
+    removeGifFavorite(id: string) {
+      return withAccountLifetime(async (active) => {
+        if (!isGifId(id)) throw new TypeError("Invalid GIPHY ID.");
+        active.throwIfAborted();
+        return invoke<void>("remove_gif_favorite", { rid, id });
       });
     },
     readRecentTeamSearches(teamId: string) {
