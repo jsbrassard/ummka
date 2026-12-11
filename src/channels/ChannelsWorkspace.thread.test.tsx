@@ -45,6 +45,7 @@ import type { ChannelPostChange } from "../mattermost/channel-post-event.ts";
 import { channelPostChange } from "../mattermost/channel-post-records.ts";
 import { channelProfile } from "../mattermost/channel-profiles.ts";
 import { createEditorTyping } from "../mattermost/editor-typing.ts";
+import { readGifPage } from "../mattermost/giphy.ts";
 import type {
   LocalChannelWindow,
   LocalPost,
@@ -130,6 +131,11 @@ function mockPointerHit(hit: () => Element) {
     else Reflect.deleteProperty(document, "elementFromPoint");
   });
 }
+
+vi.mock("../mattermost/giphy.ts", () => ({
+  readGifPage: vi.fn(),
+  readGifPreview: vi.fn(),
+}));
 
 let androidBack: (() => void) | undefined;
 vi.mock("@tauri-apps/api/app", () => ({
@@ -277,6 +283,7 @@ function mount(
     reactions?: Reaction[];
     quickReactions?: boolean | null;
     emojiPickerEnabled?: boolean;
+    gifKey?: string;
     editWindowSeconds?: string;
     serverVersion?: string;
     serverPolicy?: TeamWorkspace["policy"]["server"];
@@ -873,6 +880,8 @@ function mount(
               MaxNotificationsPerChannel: "5",
             }),
             EnableEmojiPicker: String(options.emojiPickerEnabled ?? true),
+            EnableGifPicker: String(Boolean(options.gifKey)),
+            GiphySdkKey: options.gifKey,
             EnableUserStatuses: String(
               options.presenceEnabled ?? Boolean(options.presence),
             ),
@@ -28724,5 +28733,39 @@ test.each(["inbox", "channel"] as const)(
     await waitFor(() =>
       expect(account.markFollowedThreadRead).toHaveBeenCalledOnce(),
     );
+  },
+);
+
+test.each([undefined, "gif-key"])(
+  "composers offer GIFs with key %s",
+  async (gifKey) => {
+    vi.mocked(readGifPage).mockResolvedValue({ results: [], nextOffset: null });
+    mount(true, true, { directoryPermissions: ownPostRights, gifKey });
+    const field = (scope: ReturnType<typeof within>, name: string) =>
+      scope.findByRole("textbox", { name });
+    const fields = [await field(screen, "Message #General…")];
+    fireEvent.click(await screen.findByRole("button", { name: /Open thread/ }));
+    const pane = within(await screen.findByRole("complementary"));
+    fields.push(await field(pane, "Reply in thread…"));
+    await invokeOwnAction(reply.message, "Edit", pane);
+    fields.push(await field(pane, "Edit message"));
+    for (const box of fields) {
+      const tools = box.closest(".draft-box, .own-post-editor") as HTMLElement;
+      const button = within(tools).queryByRole("button", {
+        name: "Insert GIF",
+      });
+      expect(!!button).toBe(!!gifKey);
+      if (!button) continue;
+      fireEvent.click(button);
+      const picker = within(screen.getByRole("dialog"));
+      await picker.findByText("No GIFs found");
+      expect(readGifPage).toHaveBeenLastCalledWith(
+        gifKey,
+        "",
+        0,
+        expect.anything(),
+      );
+      fireEvent.click(picker.getByRole("button", { name: "Close" }));
+    }
   },
 );
