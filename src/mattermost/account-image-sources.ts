@@ -28,7 +28,9 @@ export type ImageTarget =
       url: string;
       maxWidth: number;
       maxHeight: number;
-    };
+    }
+  // The original GIF behind a served message image, derived by the host.
+  | { kind: "animation"; poster: string };
 export type ImageResult = {
   status: number;
   withdrawn?: boolean;
@@ -37,10 +39,12 @@ export type ImageResult = {
     sourceHeight: number;
     format: number;
     originalDigest: number[];
+    animated: boolean;
   } | null;
 };
 export type ImageAddress = {
   saveOriginal?: (signal: AbortSignal) => Promise<void>;
+  animation?: ImageTarget;
   url: string;
   result: (signal: AbortSignal) => Promise<ImageResult | null>;
 };
@@ -94,6 +98,8 @@ export function accountImageSources(
         return { kind, id: source.id, version: source.version };
       case "emoji":
         return { kind, id: source.id };
+      case "animation":
+        return { kind, poster: source.poster };
       case "card": {
         const { view, updateAt, card, role, maxWidth, maxHeight } = source;
         return { kind, view, updateAt, card, role, maxWidth, maxHeight };
@@ -164,6 +170,9 @@ export function accountImageSources(
             }
             const address = {
               url: `${origin}/${path}`,
+              ...(source.kind === "messageImage" && {
+                animation: { kind: "animation", poster: path } as const,
+              }),
               ...((source.kind === "card" ||
                 source.kind === "messageImage") && {
                 saveOriginal: (signal: AbortSignal) =>
