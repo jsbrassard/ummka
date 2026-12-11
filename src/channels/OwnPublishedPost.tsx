@@ -898,6 +898,7 @@ export function OwnPostInlineEditor({
       {tools.gif && (
         <ComposerGifPicker
           gifKey={tools.gif.key}
+          account={actions.emojiAccount}
           anchor={tools.gif.anchor}
           keyboard={tools.gif.keyboard}
           language={language}
