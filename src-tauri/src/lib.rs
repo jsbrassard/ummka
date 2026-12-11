@@ -15,6 +15,7 @@ pub mod credentials;
 mod desktop_status;
 pub mod device_document;
 mod external_post_link;
+mod giphy;
 pub mod history;
 mod installation_url;
 #[cfg(all(test, desktop))]
@@ -177,6 +178,10 @@ fn build<R: Runtime>(builder: Builder<R>, context: Context<R>) -> tauri::Result<
             #[cfg(target_os = "macos")]
             rest_ipc::mac_notifications::delivered_mac_recipients,
             external_post_link::open_external_post_link,
+            giphy::prepare_giphy_request,
+            giphy::cancel_giphy_request,
+            giphy::read_giphy_page,
+            giphy::read_giphy_preview,
             channels_links::pending_channels_link,
             channels_links::acknowledge_channels_link,
             rest_ipc::update_own_notification,
