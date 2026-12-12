@@ -552,13 +552,19 @@ export function ComposerGifPicker({
   const [notice, setNotice] = useState("");
   function toggleStar(gif: string) {
     setNotice("");
-    favorites.toggle(gif, !starred.has(gif)).catch((error: unknown) => {
-      setNotice(
-        error === "gif_favorite_limit"
-          ? text.favoritesFull
-          : text.favoriteFailed,
-      );
-    });
+    const starring = !starred.has(gif);
+    favorites.toggle(gif, starring).then(
+      () => {
+        if (!starring) dropFavorite(gif);
+      },
+      (error: unknown) => {
+        setNotice(
+          error === "gif_favorite_limit"
+            ? text.favoritesFull
+            : text.favoriteFailed,
+        );
+      },
+    );
   }
 
   function load(source: string, offset: number) {
@@ -689,6 +695,28 @@ export function ComposerGifPicker({
   }
   useEffect(() => () => favoriteReading.current?.abort(), []);
 
+  /**
+   * A confirmed unstar shifts the later IDs. Take it out of the read list and
+   * its loaded slices so the next slice continues from the saved list.
+   */
+  function dropFavorite(gif: string) {
+    // A slice in flight was cut from the old list. It starts again from here.
+    const reading = favoriteReading.current;
+    if (reading && !reading.signal.aborted) reading.abort();
+    setFavoriteFeed((shown) => {
+      if (!shown) return shown;
+      const at = shown.ids.indexOf(gif);
+      if (at < 0 && shown.status !== "loading") return shown;
+      return {
+        ids: at < 0 ? shown.ids : shown.ids.filter((id) => id !== gif),
+        loaded: at >= 0 && at < shown.loaded ? shown.loaded - 1 : shown.loaded,
+        items: shown.items.filter((item) => item.id !== gif),
+        missing: shown.missing.filter((id) => id !== gif),
+        status: shown.status === "loading" ? "ready" : shown.status,
+      };
+    });
+  }
+
   const followFavorites = useEffectEvent(
     (current: Tab, list: GifFavoritesSnapshot, connected: boolean) => {
       if (current !== "favorites" || list.status !== "ready") return;
@@ -709,7 +737,7 @@ export function ComposerGifPicker({
       const shown = favoriteFeed;
       const known = new Set(shown?.ids);
       // A star added since the read began needs the list from the start.
-      // Removed stars only hide their GIF.
+      // A pending unstar only hides its GIF; dropFavorite follows a confirmed one.
       if (
         !shown ||
         list.ids.some((id) => !known.has(id)) ||

@@ -912,6 +912,65 @@ test("unstarring a favorite removes only that GIF and focuses its neighbor", asy
   );
 });
 
+test("a confirmed unstar on the first slice recomputes the loaded slices and their continuation", async () => {
+  pages.mockResolvedValue(page(["f3", "x"]));
+  const ids = Array.from({ length: 21 }, (_, n) => `f${n}`);
+  const account = favoritesAccount(ids);
+  // GIPHY first omits f3, then returns it again.
+  let gone = true;
+  byId.mockImplementation(async (_key, wanted) =>
+    wanted.filter((id) => !gone || id !== "f3").map((id) => gif(id)),
+  );
+  const { dialog } = show({ account });
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  const favorites = panel(dialog, "Favorites");
+  await favorites.findByRole("button", { name: "Remove unavailable" });
+  await favorites.findByRole("button", { name: "Title f5" });
+  fireEvent.click(starOf(favorites, "Title f5"));
+  await waitFor(() =>
+    expect(account.removeGifFavorite).toHaveBeenCalledExactlyOnceWith("f5"),
+  );
+  // The 20 remaining IDs continue after the 19 loaded ones.
+  const scroll = dialog().getByRole("tabpanel", { name: "Favorites" });
+  Object.defineProperties(scroll, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1000 },
+  });
+  scroll.scrollTop = 600;
+  fireEvent.scroll(scroll);
+  await favorites.findByRole("button", { name: "Title f20" });
+  expect(byId).toHaveBeenLastCalledWith(
+    "key",
+    ["f20"],
+    expect.any(AbortSignal),
+  );
+  expect(byId).toHaveBeenCalledTimes(2);
+
+  // f3 is back on GIPHY. Unstarring and starring it again reads it anew.
+  gone = false;
+  fireEvent.click(dialog().getByRole("tab", { name: "GIPHY" }));
+  const giphy = panel(dialog, "GIPHY");
+  const star = starOf(giphy, "Title f3");
+  fireEvent.click(star);
+  await waitFor(() =>
+    expect(account.removeGifFavorite).toHaveBeenLastCalledWith("f3"),
+  );
+  fireEvent.click(star);
+  await waitFor(() =>
+    expect(account.addGifFavorite).toHaveBeenCalledExactlyOnceWith("f3"),
+  );
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  await favorites.findByRole("button", { name: "Title f3" });
+  expect(
+    favorites.queryByRole("button", { name: "Remove unavailable" }),
+  ).toBeNull();
+  expect(byId).toHaveBeenLastCalledWith(
+    "key",
+    ["f3", ...ids.filter((id) => id !== "f3" && id !== "f5")].slice(0, 20),
+    expect.any(AbortSignal),
+  );
+});
+
 test("removing the last favorite shows the empty state and focuses the tab", async () => {
   pages.mockResolvedValue(page([]));
   const { dialog } = show({ account: favoritesAccount(["f1"]) });
