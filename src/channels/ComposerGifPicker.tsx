@@ -69,6 +69,9 @@ const labels = {
     favoritesFull:
       "You can keep up to 200 favorite GIFs. Remove one to add another.",
     favoriteFailed: "Couldn’t update favorites.",
+    unavailableFavorites:
+      "Some favorite GIFs are no longer available on GIPHY.",
+    removeUnavailable: "Remove unavailable",
   },
   ru: {
     title: "Вставить GIF",
@@ -107,6 +110,8 @@ const labels = {
     favoritesFull:
       "В избранном может быть до 200 GIF. Уберите один, чтобы добавить новый.",
     favoriteFailed: "Не удалось изменить избранное.",
+    unavailableFavorites: "Некоторые избранные GIF больше недоступны в GIPHY.",
+    removeUnavailable: "Убрать недоступные",
   },
 };
 
@@ -426,6 +431,8 @@ type FavoriteFeed = {
   ids: readonly string[];
   loaded: number;
   items: GifResult[];
+  /** Saved IDs that a successful lookup no longer returned. */
+  missing: string[];
   status: "loading" | "ready" | "failed";
 };
 
@@ -542,9 +549,9 @@ export function ComposerGifPicker({
   }, [favorites]);
   const starred = useMemo(() => new Set(saved.ids), [saved.ids]);
   const [notice, setNotice] = useState("");
-  function toggleStar(gif: GifResult) {
+  function toggleStar(gif: string) {
     setNotice("");
-    favorites.toggle(gif.id, !starred.has(gif.id)).catch((error: unknown) => {
+    favorites.toggle(gif, !starred.has(gif)).catch((error: unknown) => {
       setNotice(
         error === "gif_favorite_limit"
           ? text.favoritesFull
@@ -644,7 +651,7 @@ export function ComposerGifPicker({
     const slice = ids.slice(from, from + favoriteBatch);
     setFavoriteFeed((shown) =>
       from === 0 || shown?.ids !== ids
-        ? { ids, loaded: 0, items: [], status: "loading" }
+        ? { ids, loaded: 0, items: [], missing: [], status: "loading" }
         : { ...shown, status: "loading" },
     );
     readGifsById(gifKey, slice, read.signal).then(
@@ -654,6 +661,8 @@ export function ComposerGifPicker({
           if (shown?.ids !== ids) return shown;
           const known = new Set(shown.items.map((gif) => gif.id));
           // A GIF that GIPHY no longer returns is left out, not unstarred.
+          // The reader can remove it to free its place in the list.
+          const returned = new Set(gifs.map((gif) => gif.id));
           const added = gifs.filter(
             (gif) => !known.has(gif.id) && known.add(gif.id),
           );
@@ -661,6 +670,10 @@ export function ComposerGifPicker({
             ids,
             loaded: from + slice.length,
             items: [...shown.items, ...added],
+            missing: [
+              ...shown.missing,
+              ...slice.filter((id) => !returned.has(id)),
+            ],
             status: "ready",
           };
         });
@@ -705,7 +718,13 @@ export function ComposerGifPicker({
       ) {
         if (list.ids.length) loadFavorites(list.ids, 0);
         else if (shown?.ids.length !== 0)
-          setFavoriteFeed({ ids: [], loaded: 0, items: [], status: "ready" });
+          setFavoriteFeed({
+            ids: [],
+            loaded: 0,
+            items: [],
+            missing: [],
+            status: "ready",
+          });
       }
     },
   );
@@ -725,6 +744,15 @@ export function ComposerGifPicker({
         ),
     [favoriteFeed?.items, favoriteOrder],
   );
+  const unavailable = useMemo(
+    () => (favoriteFeed?.missing ?? []).filter((id) => favoriteOrder.has(id)),
+    [favoriteFeed?.missing, favoriteOrder],
+  );
+  function removeUnavailable() {
+    if (shownFavorites.length) favoriteGrid.focusFirst?.();
+    else tabButtons.current.get("favorites")?.focus();
+    for (const id of unavailable) toggleStar(id);
+  }
   const nextFavorite = (shown: FavoriteFeed | null) =>
     shown && shown.loaded < shown.ids.length ? shown.loaded : null;
   const favoriteNext = nextFavorite(favoriteFeed);
@@ -773,7 +801,7 @@ export function ComposerGifPicker({
   const stars = {
     starred,
     labels: { star: text.star, unstar: text.unstar },
-    toggle: toggleStar,
+    toggle: (gif: GifResult) => toggleStar(gif.id),
   };
 
   // Failed previews read again on Retry or when the connection returns.
@@ -816,7 +844,7 @@ export function ComposerGifPicker({
   const pageFailed = !first && feed.status === "failed";
   const pageLoading = !first && feed.status === "loading";
 
-  const favoritesFirst = !shownFavorites.length;
+  const favoritesFirst = !shownFavorites.length && !unavailable.length;
   // A confirmed empty list needs no connection.
   const favoritesEmpty =
     saved.status === "ready" &&
@@ -1046,6 +1074,19 @@ export function ComposerGifPicker({
         {favoritesOpened &&
           (favoritesState || (
             <>
+              {unavailable.length > 0 && (
+                <div className="composer-gif-picker__unavailable">
+                  <p id={`${id}-unavailable`}>{text.unavailableFavorites}</p>
+                  <button
+                    type="button"
+                    className="text-action"
+                    aria-describedby={`${id}-unavailable`}
+                    onClick={removeUnavailable}
+                  >
+                    {text.removeUnavailable}
+                  </button>
+                </div>
+              )}
               <GifGrid
                 items={shownFavorites}
                 label={text.favoriteResults}

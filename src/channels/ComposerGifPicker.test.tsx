@@ -789,6 +789,96 @@ test("slices without any remaining GIF continue instead of showing an empty tab"
   expect(byId).toHaveBeenCalledTimes(2);
 });
 
+/** Like the host, the table refuses a star past 200 favorites. */
+function fullAccount(ids: string[]) {
+  const account = favoritesAccount(ids);
+  let count = ids.length;
+  account.addGifFavorite.mockImplementation(async () => {
+    if (count >= 200) throw "gif_favorite_limit";
+    count++;
+  });
+  account.removeGifFavorite.mockImplementation(async () => {
+    count--;
+  });
+  return account;
+}
+
+test("unavailable favorites can be removed from a full list to add another GIF", async () => {
+  pages.mockResolvedValue(page(["new"]));
+  const ids = Array.from({ length: 200 }, (_, n) => `f${n}`);
+  const account = fullAccount(ids);
+  // GIPHY no longer returns f1 and f2.
+  byId.mockImplementation(async (_key, wanted) =>
+    wanted.filter((id) => id !== "f1" && id !== "f2").map((id) => gif(id)),
+  );
+  const { dialog } = show({ account });
+  const giphy = panel(dialog, "GIPHY");
+  await giphy.findByRole("button", { name: "Title new" });
+  const giphyStar = starOf(giphy, "Title new");
+  fireEvent.click(giphyStar);
+  await dialog().findByText(
+    "You can keep up to 200 favorite GIFs. Remove one to add another.",
+  );
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  const favorites = panel(dialog, "Favorites");
+  const remove = await favorites.findByRole("button", {
+    name: "Remove unavailable",
+  });
+  expect(remove.getAttribute("aria-describedby")).toBeTruthy();
+  favorites.getByText("Some favorite GIFs are no longer available on GIPHY.");
+  favorites.getByRole("button", { name: "Title f0" });
+  fireEvent.click(remove);
+  expect(
+    favorites.queryByRole("button", { name: "Remove unavailable" }),
+  ).toBeNull();
+  expect(document.activeElement).toBe(
+    favorites.getByRole("button", { name: "Title f0" }),
+  );
+  await waitFor(() =>
+    expect(account.removeGifFavorite).toHaveBeenCalledTimes(2),
+  );
+  expect(account.removeGifFavorite.mock.calls).toEqual([["f1"], ["f2"]]);
+  fireEvent.click(dialog().getByRole("tab", { name: "GIPHY" }));
+  fireEvent.click(giphyStar);
+  await waitFor(() =>
+    expect(account.addGifFavorite).toHaveBeenLastCalledWith("new"),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(giphyStar.getAttribute("aria-pressed")).toBe("true");
+  expect(dialog().getByRole("status", { name: "" }).textContent).toBe("");
+});
+
+test("a list of only unavailable favorites offers their removal, not an empty tab", async () => {
+  pages.mockResolvedValue(page([]));
+  byId.mockResolvedValue([]);
+  const account = favoritesAccount(["gone"]);
+  const { dialog } = show({ account });
+  const tab = dialog().getByRole("tab", { name: "Favorites" });
+  fireEvent.click(tab);
+  const favorites = panel(dialog, "Favorites");
+  const remove = await favorites.findByRole("button", {
+    name: "Remove unavailable",
+  });
+  expect(favorites.queryByText("No favorite GIFs yet")).toBeNull();
+  fireEvent.click(remove);
+  await favorites.findByText("No favorite GIFs yet");
+  expect(document.activeElement).toBe(tab);
+  await waitFor(() =>
+    expect(account.removeGifFavorite).toHaveBeenCalledExactlyOnceWith("gone"),
+  );
+});
+
+test("Russian labels for unavailable favorites", async () => {
+  pages.mockResolvedValue(page([]));
+  byId.mockResolvedValue([]);
+  show({ language: "ru", account: favoritesAccount(["gone"]) });
+  const dialog = () =>
+    within(screen.getByRole("dialog", { name: "Вставить GIF" }));
+  fireEvent.click(dialog().getByRole("tab", { name: "Избранное" }));
+  await dialog().findByRole("button", { name: "Убрать недоступные" });
+  dialog().getByText("Некоторые избранные GIF больше недоступны в GIPHY.");
+});
+
 test("unstarring a favorite removes only that GIF and focuses its neighbor", async () => {
   pages.mockResolvedValue(page(["x"]));
   const account = favoritesAccount(["f1", "f2", "f3"]);
