@@ -27,6 +27,7 @@ import {
   type GifFavoritesSnapshot,
 } from "./composer-gif-favorites.ts";
 import { EmojiPaletteDialog } from "./EmojiPaletteDialog.tsx";
+import { GiphyAttribution } from "./GiphyAttribution.tsx";
 import { PageEdge } from "./PageEdge.tsx";
 import { PanelRetry, PanelState } from "./PanelState.tsx";
 import "../controls/text-action.css";
@@ -1130,7 +1131,7 @@ export function ComposerGifPicker({
         <p className="composer-gif-picker__notice" role="status">
           {notice}
         </p>
-        <p className="composer-gif-picker__attribution">{text.attribution}</p>
+        <GiphyAttribution label={text.attribution} />
       </div>
     </EmojiPaletteDialog>
   );

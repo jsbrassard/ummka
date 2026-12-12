@@ -154,6 +154,11 @@
   font-weight: 600;
   text-align: end;
 }
+.composer-gif-picker__attribution-mark {
+  display: block;
+  inline-size: auto;
+  block-size: 16px;
+}
 /* Saved GIFs that GIPHY no longer returns still count toward the limit. */
 .composer-gif-picker__unavailable {
   display: flex;
