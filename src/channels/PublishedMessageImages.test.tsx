@@ -363,6 +363,47 @@ test("an animated GIF replaces its still image once the animation decodes", asyn
   expect(signal.aborted).toBe(true);
 });
 
+test("turning on reduced motion stops a running GIF and releases its animation", async () => {
+  let reduce = false;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      get matches() {
+        return reduce && query === "(prefers-reduced-motion: reduce)";
+      },
+      addEventListener(_type: string, listener: () => void) {
+        listeners.add(listener);
+      },
+      removeEventListener(_type: string, listener: () => void) {
+        listeners.delete(listener);
+      },
+    })),
+  );
+  const gif = animated(8);
+  render(body(account(vi.fn().mockResolvedValue(gif.frame)), `![cat](${cat})`));
+  show();
+  const open = await screen.findByRole("button", { name: "Open image: cat" });
+  await waitFor(() => expect(gif.animate).toHaveBeenCalledOnce());
+  await act(async () => gif.finish());
+  expect(open.querySelector("img")?.src).toBe(gif.moving.src);
+  const signal: AbortSignal = gif.animate.mock.calls[0][0];
+  expect(signal.aborted).toBe(false);
+  act(() => {
+    reduce = true;
+    for (const listener of listeners) listener();
+  });
+  expect(open.querySelector("img")?.src).toBe(gif.frame.url);
+  expect(signal.aborted).toBe(true);
+  expect(screen.getByText("GIF").getAttribute("aria-hidden")).toBe("true");
+  // Allowing motion again starts a new animation.
+  act(() => {
+    reduce = false;
+    for (const listener of listeners) listener();
+  });
+  await waitFor(() => expect(gif.animate).toHaveBeenCalledTimes(2));
+});
+
 test("a GIF whose animation fails to decode keeps its still image", async () => {
   preferReducedMotion(false);
   const gif = animated(2);

@@ -13,6 +13,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useReducedMotion } from "../appearance/reduced-motion.ts";
 import { WindowDialog } from "../controls/WindowDialog.tsx";
 import type { EntryLanguage } from "../entry/language.ts";
 import {
@@ -250,12 +251,6 @@ const copy = {
     close: "Закрыть изображение",
   },
 };
-
-function prefersReducedMotion() {
-  return Boolean(
-    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
-  );
-}
 
 function isLarge(place: CardImagePlace) {
   return !("role" in place) || place.role === "image";
@@ -589,7 +584,8 @@ export function PublishedCardImage({
     frame: ImageState;
     image: HTMLImageElement;
   }>();
-  const reducedMotion = prefersReducedMotion();
+  // Changing the setting stops a running animation and releases its grant.
+  const reducedMotion = useReducedMotion();
   const animate = ready ? state.animate : undefined;
   useEffect(() => {
     if (!animate || reducedMotion) return;

@@ -10,6 +10,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useReducedMotion } from "../appearance/reduced-motion.ts";
 import type { EntryLanguage } from "../entry/language.ts";
 import {
   type GifPage,
@@ -124,16 +125,6 @@ function gifMarkdown(gif: GifResult) {
     .replace(/\s+/gu, " ")
     .trim();
   return `![${title}](${gif.url})`;
-}
-
-const reducedMotion = "(prefers-reduced-motion: reduce)";
-function subscribeMotion(change: () => void) {
-  const query = window.matchMedia?.(reducedMotion);
-  query?.addEventListener("change", change);
-  return () => query?.removeEventListener("change", change);
-}
-function prefersStill() {
-  return window.matchMedia?.(reducedMotion).matches ?? false;
 }
 
 function GifTile({
@@ -288,7 +279,7 @@ function GifGrid({
   grid: { focusFirst?: () => void };
   stars: StarControl;
 }) {
-  const still = useSyncExternalStore(subscribeMotion, prefersStill);
+  const still = useReducedMotion();
   const [active, setActive] = useState(0);
   const buttons = useRef(new Map<number, HTMLButtonElement>());
   const starButtons = useRef(new Map<number, HTMLButtonElement>());
