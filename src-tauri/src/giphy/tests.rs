@@ -20,6 +20,7 @@ fn item(id: &str, title: &str) -> Value {
         "type": "gif",
         "id": id,
         "title": title,
+        "rating": "g",
         "images": {
             "fixed_height": rendition(&format!("https://media2.giphy.com/media/{id}/200.gif?cid=a&rid=200.gif&ct=g")),
             "fixed_width": rendition(&format!("https://media2.giphy.com/media/{id}/200w.gif?cid=a&rid=200w.gif&ct=g")),
@@ -76,7 +77,7 @@ fn builds_the_sdk_address_for_gifs_by_id() {
     // `GiphyFetch.gifs(ids)` joins the IDs with commas; qs encodes them as %2C.
     assert_eq!(
         source.url(key, 0).as_str(),
-        "https://api.giphy.com/v1/gifs?ids=xT4uQulxzV39haRFjG%2C3og0IPxMM0erATueVW&api_key=giphy-fixture-key"
+        "https://api.giphy.com/v1/gifs?ids=xT4uQulxzV39haRFjG%2C3og0IPxMM0erATueVW&rating=pg-13&api_key=giphy-fixture-key"
     );
     let hundred: Vec<String> = (0..MAX_IDS).map(|n| format!("id{n}")).collect();
     let refs: Vec<&str> = hundred.iter().map(String::as_str).collect();
@@ -144,6 +145,75 @@ fn reduces_gifs_by_id_in_the_requested_order_without_pagination() {
     }))
     .unwrap();
     assert_eq!(reduce(&unpaged), Err(GiphyError::InvalidResponse));
+}
+
+#[test]
+fn keeps_only_results_within_the_picker_rating_from_every_source() {
+    let rated = |id: &str, rating: Value| {
+        let mut gif = item(id, id);
+        gif["rating"] = rating;
+        gif
+    };
+    let mut unrated = item("unrated", "unrated");
+    unrated.as_object_mut().unwrap().remove("rating");
+    let data = vec![
+        rated("y", json!("y")),
+        rated("g", json!("g")),
+        rated("pg", json!("pg")),
+        rated("pg13", json!("pg-13")),
+        rated("r", json!("r")),
+        rated("upper", json!("PG")),
+        rated("blank", json!("")),
+        rated("other", json!("nc-17")),
+        rated("number", json!(13)),
+        unrated,
+    ];
+    let accepted = ["y", "g", "pg", "pg13"];
+    // Trending and search share `reduce`.
+    let paged = reduce(&page(data.clone(), 10, 10, 0)).unwrap();
+    assert_eq!(
+        paged
+            .results
+            .iter()
+            .map(|gif| gif.id.as_str())
+            .collect::<Vec<_>>(),
+        accepted
+    );
+    // Favorites and pasted links read by ID, even when GIPHY ignores `rating`.
+    let requested: Vec<String> = data
+        .iter()
+        .map(|gif| gif["id"].as_str().unwrap().to_owned())
+        .collect();
+    let by_id = serde_json::to_vec(&json!({
+        "data": data,
+        "meta": { "status": 200, "msg": "OK", "response_id": "fixture" },
+    }))
+    .unwrap();
+    assert_eq!(
+        reduce_ids(&by_id, &requested)
+            .unwrap()
+            .iter()
+            .map(|gif| gif.id.as_str())
+            .collect::<Vec<_>>(),
+        accepted
+    );
+    // Every request carries the same rating limit.
+    let search = query("cat", 0);
+    let favorites = ids_query(&["a1"]);
+    let (key, source, offset) = search.checked().unwrap();
+    let (ids_key, ids_source) = favorites.checked().unwrap();
+    for url in [
+        Source::Trending.url(KEY, 0),
+        source.url(key, offset),
+        ids_source.url(ids_key, 0),
+    ] {
+        let ratings: Vec<String> = url
+            .query_pairs()
+            .filter(|(name, _)| name == "rating")
+            .map(|(_, value)| value.into_owned())
+            .collect();
+        assert_eq!(ratings, ["pg-13"]);
+    }
 }
 
 #[test]
@@ -557,11 +627,9 @@ mod network {
         );
         let heads = server.await.unwrap();
         assert_eq!(heads.len(), 2);
-        assert!(
-            heads[0].starts_with(
-                "GET /v1/gifs?ids=a1%2Cgone%2Cb2&api_key=giphy-fixture-key HTTP/1.1\r\n"
-            )
-        );
+        assert!(heads[0].starts_with(
+            "GET /v1/gifs?ids=a1%2Cgone%2Cb2&rating=pg-13&api_key=giphy-fixture-key HTTP/1.1\r\n"
+        ));
         for head in &heads {
             assert!(
                 head.to_ascii_lowercase()

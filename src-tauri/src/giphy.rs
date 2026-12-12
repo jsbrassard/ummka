@@ -26,6 +26,8 @@ const PAGE_SIZE: &str = "10";
 // GIPHY's Get GIFs by ID accepts at most 100 IDs.
 const MAX_IDS: usize = 100;
 const RATING: &str = "pg-13";
+/// Ratings at or below `RATING`. GIPHY also rates GIFs `r`.
+const ALLOWED_RATINGS: [&str; 4] = ["y", "g", "pg", "pg-13"];
 // GIPHY rejects larger offsets.
 const MAX_OFFSET: u32 = 4999;
 const MAX_TERM_CHARS: usize = 256;
@@ -85,9 +87,12 @@ impl Source<'_> {
             Self::Trending => ("trending", None),
             Self::Search(term) => ("search", Some(*term)),
             Self::Ids(ids) => {
-                // `GiphyFetch.gifs(ids)` sends only the joined IDs and the key.
+                // `GiphyFetch.gifs(ids)` sends only the joined IDs and the key. The
+                // picker's rating applies here too, so a favorite or a pasted link
+                // cannot bring back a GIF that search would not show.
                 url.query_pairs_mut()
                     .append_pair("ids", &ids.join(","))
+                    .append_pair("rating", RATING)
                     .append_pair("api_key", key);
                 return url;
             }
@@ -230,9 +235,17 @@ fn title(value: Option<&Value>) -> String {
     words.join(" ").chars().take(MAX_TITLE_CHARS).collect()
 }
 
+/// GIPHY can ignore the requested rating or rate a GIF again later, so every
+/// result must carry a rating within the picker's limit.
+fn within_rating(item: &Value) -> bool {
+    item.get("rating")
+        .and_then(Value::as_str)
+        .is_some_and(|rating| ALLOWED_RATINGS.contains(&rating))
+}
+
 fn gif(item: &Value) -> Option<GiphyGif> {
     let id = item.get("id")?.as_str()?;
-    if !is_gif_id(id) {
+    if !is_gif_id(id) || !within_rating(item) {
         return None;
     }
     let images = item.get("images")?;
