@@ -7,6 +7,7 @@ use crate::history::{AccountHistory, CardImageVisibility, HistoryError};
 use crate::native_http::{BoundedBodyError, NativeHttp, bounded_body};
 use crate::sessions::AccountSessions;
 use futures_util::future::{BoxFuture, FutureExt, Shared};
+use message_text::MessageDestinations;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
@@ -21,6 +22,7 @@ use std::{
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
+mod message_text;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 mod raster;
 #[cfg(test)]
@@ -71,7 +73,9 @@ pub struct CardImageSource {
     pub dimensions: Option<CardImageDimensions>,
     /// The server counts GIF frames when it reads the image metadata.
     pub frame_count: Option<u64>,
-    /// Only a Markdown image of the message or an image link preview may animate.
+    /// The signed message text shows this image itself: as a Markdown image, or
+    /// as the image link preview of a bare link. Open Graph and attachment
+    /// images never qualify, even when they share a URL in `metadata.images`.
     pub may_animate: bool,
 }
 
@@ -487,6 +491,10 @@ fn post_images(
         _ => return Err(CardImageError::UnexpectedPost),
     }
     let metadata = &post["metadata"];
+    // `metadata.images` also holds link preview, Open Graph and attachment
+    // images, so a key proves only that the server read the image. Only the
+    // signed message text can show that the message displays it.
+    let text = MessageDestinations::read(post["message"].as_str().unwrap_or_default());
     // The server reads the destinations of message images into these keys.
     // A place matches only the exact string, never a normalized URL.
     let message = metadata["images"]
@@ -494,7 +502,10 @@ fn post_images(
         .into_iter()
         .flatten()
         .filter(|(url, _)| !url.is_empty() && url.len() <= MAX_MESSAGE_IMAGE_URL)
-        .map(|(url, image)| (url.clone(), CardImageSource::signed(url, image, true)))
+        .map(|(url, image)| {
+            let shown = text.images.contains(url.as_str());
+            (url.clone(), CardImageSource::signed(url, image, shown))
+        })
         .collect();
     let mut cards = Vec::new();
     if metadata["embeds"][0]["type"].as_str() == Some("message_attachment")
@@ -511,8 +522,12 @@ fn post_images(
     if post["props"]["remove_link_preview"] != "true" {
         let embed = &metadata["embeds"][0];
         let images = &metadata["images"];
-        // The signed embed type, not the WebView, decides whether its image animates.
-        let image_link = embed["type"].as_str() == Some("image");
+        // The signed embed type, not the WebView, decides whether its image
+        // animates, and only for a bare link that the signed text contains.
+        let image_link = embed["type"].as_str() == Some("image")
+            && embed["url"]
+                .as_str()
+                .is_some_and(|url| text.links.contains(url));
         let uri = match embed["type"].as_str() {
             Some("image") => embed["url"].as_str(),
             Some("opengraph") => embed["data"]["images"]

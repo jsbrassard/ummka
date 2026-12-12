@@ -248,6 +248,8 @@ fn message_images_match_only_the_exact_signed_destination() {
         })
     );
     assert_eq!(image.frame_count, Some(12));
+    // The signed text shows the proxied destination as a Markdown image.
+    assert!(image.may_animate);
     // The message alone cannot name a source. Neither can the unproxied original.
     assert!(message_image(&post, "https://media.example.test/dog.png").is_none());
     assert!(message_image(&post, "https://media.example.test/cat.gif").is_none());
@@ -340,7 +342,8 @@ fn only_message_images_and_an_image_link_preview_may_animate() {
     ));
     let source = preview.at(&image_place).unwrap();
     assert_eq!((source.may_animate, source.frame_count), (true, Some(90)));
-    assert!(preview.message[gif].may_animate);
+    // The same key read as a message image is not a Markdown image of the text.
+    assert!(!preview.message[gif].may_animate);
 
     let opengraph = read(&post(
         json!({
@@ -363,4 +366,79 @@ fn only_message_images_and_an_image_link_preview_may_animate() {
         let place = PostImagePlace::Card(CardImagePlace { card: 0, role });
         assert!(!attachments.at(&place).unwrap().may_animate);
     }
+}
+
+#[test]
+fn card_only_gifs_never_animate_as_message_images() {
+    let gif = "https://media.test/cat.gif";
+    let counted = json!({gif: {"width": 480, "height": 270, "format": "gif", "frame_count": 90}});
+    let read = |message: &str, metadata: Value, props: Value| {
+        let post = json!({
+            "id": POST, "channel_id": CHANNEL, "update_at": 400, "delete_at": 0,
+            "message": message, "props": props, "metadata": metadata,
+        });
+        post_images(&serde_json::to_vec(&post).unwrap(), CHANNEL, POST, 400).unwrap()
+    };
+    let message_place = PostImagePlace::Message(gif.into());
+    let image_place = PostImagePlace::Card(CardImagePlace {
+        card: 0,
+        role: CardImageRole::Image,
+    });
+
+    // An animated GIF that only an Open Graph page names.
+    let opengraph = read(
+        "Read https://media.test/page",
+        json!({
+            "embeds": [{"type": "opengraph", "url": "https://media.test/page",
+                "data": {"images": [{"secure_url": gif}]}}],
+            "images": counted,
+        }),
+        json!({}),
+    );
+    for place in [&message_place, &image_place] {
+        let source = opengraph.at(place).unwrap();
+        assert_eq!((source.may_animate, source.frame_count), (false, Some(90)));
+    }
+
+    // An animated GIF in an attachment's role or in Markdown inside its text.
+    let attachment = read(
+        "",
+        json!({"embeds": [{"type": "message_attachment"}], "images": counted}),
+        json!({"attachments": [{"text": format!("![cat]({gif})"), "thumb_url": gif}]}),
+    );
+    assert!(!attachment.at(&message_place).unwrap().may_animate);
+    let thumbnail = PostImagePlace::Card(CardImagePlace {
+        card: 0,
+        role: CardImageRole::Thumbnail,
+    });
+    assert!(!attachment.at(&thumbnail).unwrap().may_animate);
+
+    // Text that only quotes the Markdown, or names the link elsewhere, proves nothing.
+    for message in [
+        format!("`![cat]({gif})`"),
+        format!("[cat]({gif})"),
+        format!("<{gif}>"),
+        format!("    {gif}"),
+    ] {
+        let images = read(
+            &message,
+            json!({"embeds": [{"type": "image", "url": gif}], "images": counted}),
+            json!({}),
+        );
+        assert!(!images.at(&message_place).unwrap().may_animate, "{message}");
+        assert!(!images.at(&image_place).unwrap().may_animate, "{message}");
+    }
+
+    // The message's own Markdown image animates even when a card shares its URL.
+    let shared = read(
+        &format!("![cat]({gif})"),
+        json!({
+            "embeds": [{"type": "opengraph", "url": "https://media.test/page",
+                "data": {"images": [{"secure_url": gif}]}}],
+            "images": counted,
+        }),
+        json!({}),
+    );
+    assert!(shared.at(&message_place).unwrap().may_animate);
+    assert!(!shared.at(&image_place).unwrap().may_animate);
 }
