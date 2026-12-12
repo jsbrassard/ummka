@@ -4,17 +4,9 @@ import { GiphyAttribution } from "./GiphyAttribution.tsx";
 
 afterEach(cleanup);
 
-test("without the bundled mark the footer names GIPHY in text", () => {
+test("the footer shows GIPHY's bundled mark under the attribution's name", () => {
   const { container } = render(<GiphyAttribution label="Powered by GIPHY" />);
-  expect(container.textContent).toBe("Powered by GIPHY");
-  expect(container.querySelector("img")).toBeNull();
-});
-
-test("the approved mark keeps the attribution as its accessible name", () => {
-  const { container } = render(
-    <GiphyAttribution label="Powered by GIPHY" mark="/assets/mark.svg" />,
-  );
   const mark = screen.getByRole("img", { name: "Powered by GIPHY" });
-  expect(mark.getAttribute("src")).toBe("/assets/mark.svg");
+  expect(mark.getAttribute("src")).toMatch(/powered-by-giphy.*\.png/);
   expect(container.textContent).toBe("");
 });

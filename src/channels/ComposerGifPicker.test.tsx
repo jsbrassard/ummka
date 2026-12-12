@@ -117,7 +117,8 @@ test("shows trending GIFs, then searches the typed filter after a pause", async 
   const search = dialog().getByRole("searchbox", { name: "Search for GIFs" });
   expect(search.getAttribute("placeholder")).toBe("Search GIPHY");
   expect(document.activeElement).toBe(search);
-  dialog().getByText("Powered by GIPHY");
+  const mark = dialog().getByRole("img", { name: "Powered by GIPHY" });
+  expect(mark.getAttribute("src")).toMatch(/powered-by-giphy.*\.png/);
   await dialog().findByRole("button", { name: "Title a" });
   expect(pages).toHaveBeenCalledWith("key", "", 0, expect.any(AbortSignal));
 
