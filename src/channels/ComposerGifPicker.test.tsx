@@ -468,6 +468,30 @@ test("failed previews show their titles and read again on Retry or reconnect", a
   expect(dialog().queryByRole("button", { name: "Retry preview" })).toBeNull();
 });
 
+test("a preview the WebView cannot decode fails like a refused read", async () => {
+  pages.mockResolvedValue(page(["a"]));
+  const { dialog } = show();
+  const tile = await dialog().findByRole("button", { name: "Title a" });
+  const image = await waitFor(() => {
+    const found = tile.querySelector("img");
+    if (!found) throw Error("No preview yet");
+    return found;
+  });
+  expect(tile.getAttribute("data-state")).toBe("ready");
+  fireEvent.error(image);
+  expect(tile.getAttribute("data-state")).toBe("failed");
+  expect(tile.querySelector("img")).toBeNull();
+  expect(tile.textContent).toBe("Title a");
+  // The failure waits for Retry instead of reading again by itself.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(previews).toHaveBeenCalledTimes(1);
+  fireEvent.click(dialog().getByRole("button", { name: "Retry preview" }));
+  await waitFor(() => expect(tile.getAttribute("data-state")).toBe("ready"));
+  expect(previews).toHaveBeenCalledTimes(2);
+  expect(tile.querySelector("img")?.getAttribute("src")).toBe(created[1]);
+  expect(revoked).toContain(created[0]);
+});
+
 test("Russian labels", async () => {
   pages.mockResolvedValue(page([]));
   render(

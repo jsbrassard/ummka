@@ -174,7 +174,11 @@ function GifTile({
   // With reduced motion only the still rendition is read. Without one the
   // tile shows its title instead of the animation.
   const source = still ? gif.preview.still : gif.preview.url;
-  const [image, setImage] = useState<{ source: string; url: string }>();
+  const [image, setImage] = useState<{
+    source: string;
+    attempt: number;
+    url: string;
+  }>();
   const [failed, setFailed] = useState<{ source: string; attempt: number }>();
   // A failed preview reads again when the picker asks, such as after a
   // reconnect. Loaded previews are kept.
@@ -194,7 +198,7 @@ function GifTile({
       (blob) => {
         if (read.signal.aborted) return;
         url = URL.createObjectURL(blob);
-        setImage({ source, url });
+        setImage({ source, attempt, url });
       },
       () => {
         if (!read.signal.aborted) setFailed({ source, attempt });
@@ -206,7 +210,14 @@ function GifTile({
     };
   }, [source, attempt]);
   const { width, height } = gif.preview;
-  const shown = source && image?.source === source ? image.url : undefined;
+  // A blob the WebView cannot decode fails like a refused read.
+  const shown =
+    source &&
+    image?.source === source &&
+    image.attempt === attempt &&
+    !failedNow
+      ? image.url
+      : undefined;
   const state = shown
     ? "ready"
     : !source
@@ -230,7 +241,15 @@ function GifTile({
         onClick={choose}
       >
         {shown ? (
-          <img alt="" src={shown} width={width} height={height} />
+          <img
+            alt=""
+            src={shown}
+            width={width}
+            height={height}
+            onError={() => {
+              if (source) setFailed({ source, attempt });
+            }}
+          />
         ) : (
           (state === "still" || state === "failed") && (
             <span className="composer-gif-picker__title" aria-hidden="true">
