@@ -84,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function show(props: Partial<Parameters<typeof ComposerGifPicker>[0]> = {}) {
@@ -356,6 +357,117 @@ test("reduced motion shows still previews and closing revokes blob URLs", async 
   expect(created).toHaveLength(1);
 });
 
+function preferReducedMotion() {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      addEventListener() {},
+      removeEventListener() {},
+    })),
+  );
+}
+
+test("with reduced motion a GIF without a still rendition shows its title, never the animation", async () => {
+  preferReducedMotion();
+  const moving = gif("a", "Dancing cat");
+  delete moving.preview.still;
+  pages.mockResolvedValue({ results: [moving, gif("b")], nextOffset: null });
+  const { dialog, close } = show();
+  const tile = await dialog().findByRole("button", { name: "Dancing cat" });
+  await waitFor(() =>
+    expect(
+      dialog().getByRole("button", { name: "Title b" }).querySelector("img"),
+    ).toBeTruthy(),
+  );
+  expect(previews).toHaveBeenCalledExactlyOnceWith(
+    "https://media.giphy.com/media/b/200w_s.gif",
+    expect.any(AbortSignal),
+  );
+  expect(tile.querySelector("img")).toBeNull();
+  expect(tile.textContent).toBe("Dancing cat");
+  expect(tile.getAttribute("data-state")).toBe("still");
+  // The title is a picture stand-in; the button keeps its own name.
+  expect(
+    tile
+      .querySelector(".composer-gif-picker__title")
+      ?.getAttribute("aria-hidden"),
+  ).toBe("true");
+  expect(dialog().queryByRole("button", { name: "Retry preview" })).toBeNull();
+  fireEvent.click(tile);
+  expect(close).toHaveBeenCalledWith(
+    "![Dancing cat](https://media.giphy.com/media/a/200.gif)",
+  );
+});
+
+test("a refused still rendition shows the title instead of the animation", async () => {
+  preferReducedMotion();
+  previews.mockRejectedValue("refused");
+  pages.mockResolvedValue(page(["a"]));
+  const { dialog } = show();
+  const tile = await dialog().findByRole("button", { name: "Title a" });
+  await waitFor(() => expect(tile.getAttribute("data-state")).toBe("failed"));
+  expect(tile.textContent).toBe("Title a");
+  expect(previews).toHaveBeenCalledExactlyOnceWith(
+    "https://media.giphy.com/media/a/200w_s.gif",
+    expect.any(AbortSignal),
+  );
+});
+
+test("failed previews show their titles and read again on Retry or reconnect", async () => {
+  previews.mockRejectedValue("cdn");
+  pages.mockResolvedValue(page(["a", "b"]));
+  const { dialog, view, anchor, close, account } = show();
+  const a = await dialog().findByRole("button", { name: "Title a" });
+  const b = dialog().getByRole("button", { name: "Title b" });
+  await waitFor(() => expect(a.getAttribute("data-state")).toBe("failed"));
+  await waitFor(() => expect(b.getAttribute("data-state")).toBe("failed"));
+  expect([a.textContent, b.textContent]).toEqual(["Title a", "Title b"]);
+  // The GIF button still inserts; Retry is a sibling control.
+  const retries = dialog().getAllByRole("button", { name: "Retry preview" });
+  expect(retries).toHaveLength(2);
+  expect(retries[0].textContent).toBe("Retry");
+  expect(retries[0].closest(".composer-gif-picker__tile")).toBeNull();
+  expect(previews).toHaveBeenCalledTimes(2);
+
+  // One Retry reads every failed preview again.
+  previews.mockReset();
+  previews.mockImplementation(async (url) =>
+    url.includes("/a/") ? new Blob([url]) : Promise.reject("cdn"),
+  );
+  fireEvent.click(retries[0]);
+  await waitFor(() =>
+    expect(a.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/),
+  );
+  expect(a.getAttribute("data-state")).toBe("ready");
+  await waitFor(() => expect(b.getAttribute("data-state")).toBe("failed"));
+  expect(previews).toHaveBeenCalledTimes(2);
+
+  // A reconnect reads only the previews that still failed.
+  previews.mockImplementation(async (url) => new Blob([url]));
+  for (const online of [false, true])
+    view.rerender(
+      <ComposerGifPicker
+        gifKey="key"
+        account={account}
+        anchor={anchor}
+        keyboard
+        language="en"
+        online={online}
+        close={close}
+      />,
+    );
+  await waitFor(() =>
+    expect(b.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/),
+  );
+  expect(previews).toHaveBeenCalledTimes(3);
+  expect(previews).toHaveBeenLastCalledWith(
+    "https://media.giphy.com/media/b/200w.gif",
+    expect.any(AbortSignal),
+  );
+  expect(dialog().queryByRole("button", { name: "Retry preview" })).toBeNull();
+});
+
 test("Russian labels", async () => {
   pages.mockResolvedValue(page([]));
   render(
@@ -381,6 +493,7 @@ test("Russian labels", async () => {
 
 test("Russian star labels and favorite states", async () => {
   pages.mockResolvedValue(page(["a"]));
+  previews.mockRejectedValue("cdn");
   let fail!: (reason: unknown) => void;
   byId.mockReturnValueOnce(
     new Promise((_, reject) => {
@@ -394,6 +507,10 @@ test("Russian star labels and favorite states", async () => {
     dialog().getByRole("tabpanel", { name: "GIPHY" }),
   ).findByRole("button", { name: "Добавить в избранное" });
   expect(star.getAttribute("aria-pressed")).toBe("false");
+  const retry = await dialog().findByRole("button", {
+    name: "Повторить загрузку предпросмотра",
+  });
+  expect(retry.textContent).toBe("Повторить");
   fireEvent.click(star);
   expect(star.getAttribute("aria-label")).toBe("Убрать из избранного");
   fireEvent.click(dialog().getByRole("tab", { name: "Избранное" }));

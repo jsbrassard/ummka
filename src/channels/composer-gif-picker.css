@@ -30,6 +30,21 @@
   cursor: pointer;
   --focus-offset: -2px;
 }
+/* Stands in for a still preview that is missing or failed to load. */
+.composer-gif-picker__title {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  inline-size: 100%;
+  block-size: 100%;
+  padding: 6px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
 .composer-gif-picker__tile > img {
   display: block;
   inline-size: 100%;
@@ -98,6 +113,16 @@
 .composer-gif-picker__item:is(:hover, :focus-within) .composer-gif-picker__star,
 .composer-gif-picker__star[aria-pressed="true"] {
   opacity: 1;
+}
+/* A failed preview keeps its GIF button; Retry reads the previews again. */
+.composer-gif-picker__retry {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: 0;
+  min-block-size: 32px;
+  background: color-mix(in srgb, var(--surface) 85%, transparent);
+  font-size: 0.8rem;
+  --focus-offset: -2px;
 }
 @media (max-width: 740px), (pointer: coarse) {
   .composer-gif-picker__star {

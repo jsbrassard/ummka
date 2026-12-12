@@ -29,6 +29,7 @@ import {
 import { EmojiPaletteDialog } from "./EmojiPaletteDialog.tsx";
 import { PageEdge } from "./PageEdge.tsx";
 import { PanelRetry, PanelState } from "./PanelState.tsx";
+import "../controls/text-action.css";
 import "./composer-gif-picker.css";
 
 const labels = {
@@ -45,6 +46,7 @@ const labels = {
     failed: "Couldn’t load GIFs",
     moreFailed: "Couldn’t load more GIFs.",
     retry: "Retry",
+    retryPreview: "Retry preview",
     offline: "GIFs can’t load offline",
     offlineHelp: "They will load when the connection returns.",
     empty: "No GIFs found",
@@ -81,6 +83,7 @@ const labels = {
     failed: "Не загрузились GIF",
     moreFailed: "Не загрузились следующие GIF.",
     retry: "Повторить",
+    retryPreview: "Повторить загрузку предпросмотра",
     offline: "Без сети GIF не загрузить",
     offlineHelp: "Они загрузятся, когда появится связь.",
     empty: "GIF не найдены",
@@ -127,6 +130,14 @@ function gifMarkdown(gif: GifResult) {
   return `![${title}](${gif.url})`;
 }
 
+/** Reads failed previews again. `retry` changes each time the picker asks. */
+type PreviewControl = {
+  retry: number;
+  again: () => void;
+  label: string;
+  text: string;
+};
+
 function GifTile({
   gif,
   still,
@@ -139,6 +150,7 @@ function GifTile({
   starred,
   starLabel,
   star,
+  previews,
 }: {
   gif: GifResult;
   still: boolean;
@@ -151,10 +163,25 @@ function GifTile({
   starred: boolean;
   starLabel: string;
   star: () => void;
+  previews: PreviewControl;
 }) {
-  const source = (still && gif.preview.still) || gif.preview.url;
+  // With reduced motion only the still rendition is read. Without one the
+  // tile shows its title instead of the animation.
+  const source = still ? gif.preview.still : gif.preview.url;
   const [image, setImage] = useState<{ source: string; url: string }>();
+  const [failed, setFailed] = useState<{ source: string; attempt: number }>();
+  // A failed preview reads again when the picker asks, such as after a
+  // reconnect. Loaded previews are kept.
+  const [attempt, setAttempt] = useState(0);
+  const [seenRetry, setSeenRetry] = useState(previews.retry);
+  const failedNow =
+    !!source && failed?.source === source && failed.attempt === attempt;
+  if (previews.retry !== seenRetry) {
+    setSeenRetry(previews.retry);
+    if (failedNow) setAttempt(attempt + 1);
+  }
   useEffect(() => {
+    if (!source) return;
     const read = new AbortController();
     let url: string | undefined;
     readGifPreview(source, read.signal).then(
@@ -163,14 +190,24 @@ function GifTile({
         url = URL.createObjectURL(blob);
         setImage({ source, url });
       },
-      () => {},
+      () => {
+        if (!read.signal.aborted) setFailed({ source, attempt });
+      },
     );
     return () => {
       read.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [source]);
+  }, [source, attempt]);
   const { width, height } = gif.preview;
+  const shown = source && image?.source === source ? image.url : undefined;
+  const state = shown
+    ? "ready"
+    : !source
+      ? "still"
+      : failedNow
+        ? "failed"
+        : "loading";
   // The star is a sibling of the GIF button so each control keeps its own name.
   return (
     <div className="composer-gif-picker__item">
@@ -178,6 +215,7 @@ function GifTile({
         type="button"
         ref={ref}
         className="composer-gif-picker__tile"
+        data-state={state}
         aria-label={label}
         data-tooltip={label}
         tabIndex={active ? 0 : -1}
@@ -185,10 +223,29 @@ function GifTile({
         onFocus={focus}
         onClick={choose}
       >
-        {image?.source === source && (
-          <img alt="" src={image.url} width={width} height={height} />
+        {shown ? (
+          <img alt="" src={shown} width={width} height={height} />
+        ) : (
+          (state === "still" || state === "failed") && (
+            <span className="composer-gif-picker__title" aria-hidden="true">
+              {label}
+            </span>
+          )
         )}
       </button>
+      {state === "failed" && (
+        <button
+          type="button"
+          className="composer-gif-picker__retry text-action"
+          aria-label={previews.label}
+          data-tooltip={previews.label}
+          tabIndex={active ? 0 : -1}
+          onFocus={focus}
+          onClick={previews.again}
+        >
+          {previews.text}
+        </button>
+      )}
       <button
         type="button"
         ref={starRef}
@@ -271,6 +328,7 @@ function GifGrid({
   choose,
   grid,
   stars,
+  previews,
 }: {
   items: readonly GifResult[];
   label: string;
@@ -278,6 +336,7 @@ function GifGrid({
   choose: (gif: GifResult) => void;
   grid: { focusFirst?: () => void };
   stars: StarControl;
+  previews: PreviewControl;
 }) {
   const still = useReducedMotion();
   const [active, setActive] = useState(0);
@@ -345,6 +404,7 @@ function GifGrid({
                     : stars.labels.star
                 }
                 star={() => star(item.gif, index)}
+                previews={previews}
               />
             ) : null,
           )}
@@ -716,6 +776,20 @@ export function ComposerGifPicker({
     toggle: toggleStar,
   };
 
+  // Failed previews read again on Retry or when the connection returns.
+  const [previewRetry, setPreviewRetry] = useState(0);
+  const [wasOnline, setWasOnline] = useState(online);
+  if (online !== wasOnline) {
+    setWasOnline(online);
+    if (online) setPreviewRetry(previewRetry + 1);
+  }
+  const previews: PreviewControl = {
+    retry: previewRetry,
+    again: () => setPreviewRetry((count) => count + 1),
+    label: text.retryPreview,
+    text: text.retry,
+  };
+
   const shownTerm = feed.term;
   const first = !feed.items.length;
   const shownLink = giphyLink(shownTerm);
@@ -933,6 +1007,7 @@ export function ComposerGifPicker({
                 choose={choose}
                 grid={grid}
                 stars={stars}
+                previews={previews}
               />
               {(pageLoading || pageFailed) && (
                 <PageEdge
@@ -982,6 +1057,7 @@ export function ComposerGifPicker({
                   removes: true,
                   emptied: () => tabButtons.current.get("favorites")?.focus(),
                 }}
+                previews={previews}
               />
               {(favoritesPageLoading || favoritesPageFailed) && (
                 <PageEdge
