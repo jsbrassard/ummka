@@ -201,7 +201,8 @@ test("loads the next page near the end, skips repeated GIFs and stops at the las
   pages
     .mockResolvedValueOnce(page(["a", "b"], 10))
     .mockResolvedValueOnce(page(["b", "c"], 20))
-    .mockResolvedValueOnce(page(["c"], 30));
+    .mockResolvedValueOnce(page(["c"], 30))
+    .mockResolvedValueOnce(page(["d"]));
   const { dialog } = show();
   await dialog().findByRole("button", { name: "Title b" });
   const scroll = dialog()
@@ -226,12 +227,50 @@ test("loads the next page near the end, skips repeated GIFs and stops at the las
     expect.any(AbortSignal),
   );
   expect(dialog().getAllByRole("button", { name: "Title b" })).toHaveLength(1);
-  // The third page repeats only known GIFs. Like the GIPHY grid, it ends the list.
-  await waitFor(() => expect(pages).toHaveBeenCalledTimes(3));
+  // The third page repeats only known GIFs. The list continues past it.
+  await dialog().findByRole("button", { name: "Title d" });
+  expect(pages).toHaveBeenLastCalledWith(
+    "key",
+    "",
+    30,
+    expect.any(AbortSignal),
+  );
   fireEvent.scroll(scroll);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(pages).toHaveBeenCalledTimes(3);
-  expect(dialog().getAllByRole("button", { name: /^Title / })).toHaveLength(3);
+  expect(pages).toHaveBeenCalledTimes(4);
+  expect(dialog().getAllByRole("button", { name: /^Title / })).toHaveLength(4);
+});
+
+test("continues past a first page that leaves no usable GIF", async () => {
+  // The host filters refused results but keeps GIPHY's continuation.
+  pages.mockResolvedValueOnce(page([], 50)).mockResolvedValueOnce(page(["a"]));
+  const { dialog } = show();
+  await dialog().findByRole("button", { name: "Title a" });
+  expect(pages).toHaveBeenLastCalledWith(
+    "key",
+    "",
+    50,
+    expect.any(AbortSignal),
+  );
+  expect(dialog().queryByText("No GIFs found")).toBeNull();
+});
+
+test("an empty page that does not advance, or too many in a row, ends the list", async () => {
+  pages.mockResolvedValueOnce(page([], 50)).mockResolvedValueOnce(page([], 50));
+  const { dialog } = show();
+  await dialog().findByText("No GIFs found");
+  expect(pages).toHaveBeenCalledTimes(2);
+
+  pages.mockReset();
+  pages.mockImplementation(async (_key, _term, offset) =>
+    page([], offset + 50),
+  );
+  fireEvent.change(dialog().getByRole("searchbox"), {
+    target: { value: "zzzz" },
+  });
+  await dialog().findByText("Nothing matches “zzzz”. Try another word.");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(pages).toHaveBeenCalledTimes(5);
 });
 
 test("a failed next page keeps the results and retries from its offset", async () => {

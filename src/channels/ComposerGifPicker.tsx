@@ -121,6 +121,8 @@ const searchDelay = 300;
 const pageMargin = 240;
 // Favorites are read again by ID in slices, most recently starred first.
 const favoriteBatch = 20;
+// Pages left empty by the host's filter or by repeats, read in a row before giving up.
+const emptyPageLimit = 5;
 
 /** Mattermost's picker removes one leading and one trailing colon. */
 function gifFilter(value: string) {
@@ -443,6 +445,8 @@ type Feed = {
   term: string;
   items: GifResult[];
   next: number | null;
+  /** Pages in a row that added no GIF. */
+  empty: number;
   status: "loading" | "ready" | "failed";
 };
 
@@ -555,6 +559,7 @@ export function ComposerGifPicker({
     term: "",
     items: [],
     next: 0,
+    empty: 0,
     status: "loading",
   });
   const reading = useRef<AbortController | null>(null);
@@ -592,13 +597,19 @@ export function ComposerGifPicker({
     reading.current = read;
     setFeed((shown) =>
       offset === 0 || shown.term !== source
-        ? { term: source, items: [], next: 0, status: "loading" }
+        ? { term: source, items: [], next: 0, empty: 0, status: "loading" }
         : { ...shown, status: "loading" },
     );
     // A pasted GIPHY link reads that one GIF by ID instead of searching.
     const link = giphyLink(source);
     if (link?.kind === "unrecognized") {
-      setFeed({ term: source, items: [], next: null, status: "ready" });
+      setFeed({
+        term: source,
+        items: [],
+        next: null,
+        empty: 0,
+        status: "ready",
+      });
       return;
     }
     const reader: Promise<GifPage> =
@@ -617,11 +628,18 @@ export function ComposerGifPicker({
           const added = page.results.filter(
             (gif) => !known.has(gif.id) && known.add(gif.id),
           );
-          // Like the GIPHY grid, a page without new results ends the list.
+          // The host drops refused GIFs but keeps GIPHY's continuation, so a
+          // page may add nothing. Follow it while it advances, for a few pages.
+          const empty = added.length ? 0 : shown.empty + 1;
+          const next = page.nextOffset;
           return {
             term: source,
             items: [...shown.items, ...added],
-            next: added.length ? page.nextOffset : null,
+            next:
+              next !== null && next > offset && empty < emptyPageLimit
+                ? next
+                : null,
+            empty,
             status: "ready",
           };
         });
@@ -658,8 +676,8 @@ export function ComposerGifPicker({
       !connected ||
       shown.status !== "ready" ||
       shown.next === null ||
-      !shown.items.length ||
-      !nearEnd(list.current)
+      // Read on past pages without a GIF rather than show an empty list.
+      (shown.items.length && !nearEnd(list.current))
     )
       return;
     load(shown.term, shown.next);
@@ -873,7 +891,9 @@ export function ComposerGifPicker({
     first &&
     firstState({
       online,
-      status: feed.status,
+      // An empty page with a continuation is not yet an empty result.
+      status:
+        feed.status === "ready" && feed.next !== null ? "loading" : feed.status,
       loading: text.loading,
       failed: text.failed,
       retry: () => load(shownTerm, 0),
