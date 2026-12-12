@@ -51,6 +51,40 @@ test("a refused change removes only itself and keeps the confirmed writes", asyn
   expect(listener).toHaveBeenCalled();
 });
 
+test("a read held past a star or unstar cannot replace the confirmed result", async () => {
+  for (const starred of [true, false]) {
+    const source = account(["a"]);
+    const favorites = composerGifFavorites(source);
+    await favorites.refresh();
+    // The next read returns the list as it was before the change.
+    let release!: () => void;
+    source.readGifFavorites.mockImplementationOnce(
+      () =>
+        new Promise<string[]>((resolve) => {
+          release = () => resolve(["a"]);
+        }),
+    );
+    const refreshing = favorites.refresh();
+    await Promise.resolve();
+    expect(source.readGifFavorites).toHaveBeenCalledTimes(2);
+    const change = starred
+      ? favorites.toggle("b", true)
+      : favorites.toggle("a", false);
+    expect(favorites.getSnapshot().ids).toEqual(starred ? ["b", "a"] : []);
+    // Give the write every chance to finish before the held read returns.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release();
+    await refreshing;
+    await change;
+    expect(favorites.getSnapshot()).toEqual({
+      ids: starred ? ["b", "a"] : [],
+      status: "ready",
+    });
+    await favorites.refresh();
+    expect(favorites.getSnapshot().ids).toEqual(starred ? ["b", "a"] : []);
+  }
+});
+
 test("a failed first read can be retried; a later failure keeps the list", async () => {
   const source = account(["a"]);
   source.readGifFavorites.mockRejectedValueOnce("history_unavailable");

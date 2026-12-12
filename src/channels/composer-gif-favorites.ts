@@ -43,7 +43,9 @@ function createFavorites(account: ComposerGifFavoritesAccount) {
   let status: GifFavoritesSnapshot["status"] = "loading";
   let snapshot: GifFavoritesSnapshot = { ids: confirmed, status };
   let revision = 0;
-  let writes = Promise.resolve();
+  // Reads and writes run in one queue. A write made while a read is running
+  // starts after that read is applied, so an older snapshot cannot replace it.
+  let queue = Promise.resolve();
   // Each GIF has at most one pending change; a newer toggle replaces it.
   const pending = new Map<string, Pending>();
   const listeners = new Set<() => void>();
@@ -59,20 +61,26 @@ function createFavorites(account: ComposerGifFavoritesAccount) {
       status = "loading";
       publish();
     }
-    try {
-      // Read after this window's writes so a reopened picker shows them.
-      await writes;
-      if (requested !== revision) return;
-      const ids = await account.readGifFavorites();
-      if (requested !== revision) return;
-      confirmed = ids;
-      status = "ready";
-    } catch {
-      if (requested !== revision) return;
-      // A confirmed list stays usable after a later local read failure.
-      if (status !== "ready") status = "failed";
-    }
-    publish();
+    // Read after this window's writes so a reopened picker shows them.
+    const read = queue.then(() =>
+      requested === revision ? account.readGifFavorites() : undefined,
+    );
+    const applied = read.then(
+      (ids) => {
+        if (requested !== revision || !ids) return;
+        confirmed = ids;
+        status = "ready";
+        publish();
+      },
+      () => {
+        if (requested !== revision) return;
+        // A confirmed list stays usable after a later local read failure.
+        if (status !== "ready") status = "failed";
+        publish();
+      },
+    );
+    queue = applied;
+    await applied;
   }
 
   /**
@@ -83,11 +91,10 @@ function createFavorites(account: ComposerGifFavoritesAccount) {
     const change: Pending = { starred };
     pending.set(id, change);
     publish();
-    const write = writes.then(() =>
+    const write = queue.then(() =>
       starred ? account.addGifFavorite(id) : account.removeGifFavorite(id),
     );
-    writes = write.catch(() => {});
-    return write.then(
+    const applied = write.then(
       () => {
         // Writes run in order, so the confirmed list follows each one, even
         // when a newer toggle of the same GIF is still pending.
@@ -107,6 +114,8 @@ function createFavorites(account: ComposerGifFavoritesAccount) {
         throw error;
       },
     );
+    queue = applied.catch(() => {});
+    return applied;
   }
 
   return {
