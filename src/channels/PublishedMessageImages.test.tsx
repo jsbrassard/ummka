@@ -255,6 +255,37 @@ test("collapsed previews keep an inline image closed until the reader expands it
   ).toBe("true");
 });
 
+test("with collapsed previews an unlisted image keeps a usable link", async () => {
+  const readImage = vi.fn().mockResolvedValue(null);
+  const wrap = (content: ReactNode) => (
+    <MediaPreferences
+      value={{ scope: "ummka:test:", collapsed: true, linkPreviews: true }}
+    >
+      {content}
+    </MediaPreferences>
+  );
+  render(body(account(readImage), `Before ![cat](${cat})`, { wrap }));
+  show();
+  // The signed metadata is unknown while collapsed. The link stays usable.
+  const expand = screen.getByRole("button", { name: "Expand cat" });
+  expect(expand.textContent).toBe("");
+  expect(screen.getByRole("link", { name: "cat" }).getAttribute("href")).toBe(
+    cat,
+  );
+  await act(async () => {});
+  expect(readImage).not.toHaveBeenCalled();
+  fireEvent.click(expand);
+  show();
+  await waitFor(() => expect(readImage).toHaveBeenCalledOnce());
+  // The host does not list it: the link stays and the disclosure leaves.
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /cat/ })).toBeNull(),
+  );
+  expect(screen.getByRole("link", { name: "cat" }).getAttribute("href")).toBe(
+    cat,
+  );
+});
+
 test("an absent image drops its Collapse control", async () => {
   const readImage = vi.fn().mockResolvedValue(null);
   const wrap = (content: ReactNode) => (

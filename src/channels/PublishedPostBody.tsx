@@ -245,6 +245,9 @@ function MessageImage({
       language={locale}
       eligible={!read || linkedRead !== read}
       inline
+      // Only the host's signed read can say whether the image is listed.
+      // Until then a collapsed image keeps its link usable.
+      placeholder={link}
     >
       <PublishedCardImage
         key={JSON.stringify([reader.images.postKey, source])}

@@ -28,6 +28,7 @@ export function PostImageDisclosure({
   eligible = true,
   retain = false,
   inline = false,
+  placeholder,
   children,
 }: {
   postId: string;
@@ -39,6 +40,8 @@ export function PostImageDisclosure({
   retain?: boolean;
   // Uses phrasing elements so the disclosure can sit within a paragraph.
   inline?: boolean;
+  // Shown beside the Expand control while collapsed, in place of its label.
+  placeholder?: ReactNode;
   children: ReactNode;
 }) {
   const { scope, collapsed } = useContext(MediaPreferences);
@@ -74,7 +77,11 @@ export function PostImageDisclosure({
       {eligible && (
         <button
           type="button"
-          className="post-image-toggle"
+          className={
+            placeholder === undefined
+              ? "post-image-toggle"
+              : "post-image-toggle post-image-toggle--beside"
+          }
           aria-label={action + " " + label}
           title={action + " " + label}
           data-navigation-file={(!expanded && addressed) || undefined}
@@ -92,9 +99,10 @@ export function PostImageDisclosure({
           >
             <path d={expanded ? "m4 6 4 4 4-4" : "m6 4 4 4-4 4"} />
           </svg>
-          {!expanded && label}
+          {!expanded && placeholder === undefined && label}
         </button>
       )}
+      {eligible && !expanded && placeholder}
       {retain ? (
         <Box
           hidden={!visible}
