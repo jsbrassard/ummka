@@ -445,6 +445,8 @@ function GifGrid({
 }
 
 type Feed = {
+  /** The GIPHY key the pages were read with. */
+  key: string;
   term: string;
   items: GifResult[];
   next: number | null;
@@ -457,6 +459,7 @@ type Feed = {
 
 /** Favorites read again by ID. `ids` is the list when the read began. */
 type FavoriteFeed = {
+  key: string;
   ids: readonly string[];
   loaded: number;
   items: GifResult[];
@@ -521,6 +524,18 @@ function firstState({
   );
 }
 
+function firstFeed(key: string, term: string): Feed {
+  return {
+    key,
+    term,
+    items: [],
+    next: 0,
+    empty: 0,
+    limit: emptyPageLimit,
+    status: "loading",
+  };
+}
+
 function nearEnd(scroll: HTMLElement | null) {
   return Boolean(
     scroll?.clientHeight &&
@@ -560,15 +575,21 @@ export function ComposerGifPicker({
   const [query, setQuery] = useState("");
   const [composing, setComposing] = useState(false);
   const [term, setTerm] = useState("");
-  const [feed, setFeed] = useState<Feed>({
-    term: "",
-    items: [],
-    next: 0,
-    empty: 0,
-    limit: emptyPageLimit,
-    status: "loading",
-  });
+  const [feed, setFeed] = useState<Feed>(() => firstFeed(gifKey, ""));
   const reading = useRef<AbortController | null>(null);
+  const [favoriteFeed, setFavoriteFeed] = useState<FavoriteFeed | null>(null);
+  const favoriteReading = useRef<AbortController | null>(null);
+  // A server configuration refresh can replace the key while the picker is
+  // open. Nothing read with the old key is shown or continued.
+  if (feed.key !== gifKey) setFeed(firstFeed(gifKey, term));
+  if (favoriteFeed && favoriteFeed.key !== gifKey) setFavoriteFeed(null);
+  const readKey = useRef(gifKey);
+  useEffect(() => {
+    if (readKey.current === gifKey) return;
+    readKey.current = gifKey;
+    reading.current?.abort();
+    favoriteReading.current?.abort();
+  }, [gifKey]);
 
   const favorites = composerGifFavorites(account);
   const saved = useSyncExternalStore(
@@ -601,43 +622,30 @@ export function ComposerGifPicker({
     reading.current?.abort();
     const read = new AbortController();
     reading.current = read;
+    const key = gifKey;
     setFeed((shown) =>
-      offset === 0 || shown.term !== source
-        ? {
-            term: source,
-            items: [],
-            next: 0,
-            empty: 0,
-            limit: emptyPageLimit,
-            status: "loading",
-          }
+      offset === 0 || shown.term !== source || shown.key !== key
+        ? firstFeed(key, source)
         : { ...shown, status: "loading" },
     );
     // A pasted GIPHY link reads that one GIF by ID instead of searching.
     const link = giphyLink(source);
     if (link?.kind === "unrecognized") {
-      setFeed({
-        term: source,
-        items: [],
-        next: null,
-        empty: 0,
-        limit: emptyPageLimit,
-        status: "ready",
-      });
+      setFeed({ ...firstFeed(key, source), next: null, status: "ready" });
       return;
     }
     const reader: Promise<GifPage> =
       link?.kind === "gif"
-        ? readGifsById(gifKey, [link.id], read.signal).then((results) => ({
+        ? readGifsById(key, [link.id], read.signal).then((results) => ({
             results,
             nextOffset: null,
           }))
-        : readGifPage(gifKey, source, offset, read.signal);
+        : readGifPage(key, source, offset, read.signal);
     reader.then(
       (page) => {
         if (read.signal.aborted) return;
         setFeed((shown) => {
-          if (shown.term !== source) return shown;
+          if (shown.term !== source || shown.key !== key) return shown;
           const known = new Set(shown.items.map((gif) => gif.id));
           const added = page.results.filter(
             (gif) => !known.has(gif.id) && known.add(gif.id),
@@ -647,6 +655,7 @@ export function ComposerGifPicker({
           const empty = added.length ? 0 : shown.empty + 1;
           const next = page.nextOffset;
           return {
+            key,
             term: source,
             items: [...shown.items, ...added],
             next: next !== null && next > offset ? next : null,
@@ -659,33 +668,39 @@ export function ComposerGifPicker({
       () => {
         if (read.signal.aborted) return;
         setFeed((shown) =>
-          shown.term === source ? { ...shown, status: "failed" } : shown,
+          shown.term === source && shown.key === key
+            ? { ...shown, status: "failed" }
+            : shown,
         );
       },
     );
   }
   useEffect(() => () => reading.current?.abort(), []);
 
-  const follow = useEffectEvent((source: string, connected: boolean) => {
-    if (!connected) {
-      // Pause the read. Shown results stay and continue when the connection returns.
-      if (reading.current && !reading.current.signal.aborted) {
-        reading.current.abort();
-        setFeed((shown) =>
-          shown.items.length && shown.status === "loading"
-            ? { ...shown, status: "ready" }
-            : shown,
-        );
+  const follow = useEffectEvent(
+    (source: string, connected: boolean, key: string) => {
+      if (!connected) {
+        // Pause the read. Shown results stay and continue when the connection returns.
+        if (reading.current && !reading.current.signal.aborted) {
+          reading.current.abort();
+          setFeed((shown) =>
+            shown.items.length && shown.status === "loading"
+              ? { ...shown, status: "ready" }
+              : shown,
+          );
+        }
+        return;
       }
-      return;
-    }
-    if (feed.term !== source || !feed.items.length) load(source, 0);
-  });
-  useEffect(() => follow(term, online), [term, online]);
+      if (feed.term !== source || feed.key !== key || !feed.items.length)
+        load(source, 0);
+    },
+  );
+  useEffect(() => follow(term, online, gifKey), [term, online, gifKey]);
 
   function continueList(shown = feed, connected = online) {
     if (
       !connected ||
+      shown.key !== gifKey ||
       shown.status !== "ready" ||
       shown.next === null ||
       // After a few pages without a GIF, the reader asks for more.
@@ -700,8 +715,6 @@ export function ComposerGifPicker({
   const continueAfterRender = useEffectEvent(continueList);
   useLayoutEffect(() => continueAfterRender(feed, online), [feed, online]);
 
-  const [favoriteFeed, setFavoriteFeed] = useState<FavoriteFeed | null>(null);
-  const favoriteReading = useRef<AbortController | null>(null);
   function loadFavorites(
     ids: readonly string[],
     from: number,
@@ -711,16 +724,17 @@ export function ComposerGifPicker({
     const read = new AbortController();
     favoriteReading.current = read;
     const slice = ids.slice(from, from + count);
+    const key = gifKey;
     setFavoriteFeed((shown) =>
-      from === 0 || shown?.ids !== ids
-        ? { ids, loaded: 0, items: [], missing: [], status: "loading" }
+      from === 0 || shown?.ids !== ids || shown.key !== key
+        ? { key, ids, loaded: 0, items: [], missing: [], status: "loading" }
         : { ...shown, status: "loading" },
     );
-    readGifsById(gifKey, slice, read.signal).then(
+    readGifsById(key, slice, read.signal).then(
       (gifs) => {
         if (read.signal.aborted) return;
         setFavoriteFeed((shown) => {
-          if (shown?.ids !== ids) return shown;
+          if (shown?.ids !== ids || shown.key !== key) return shown;
           const known = new Set(shown.items.map((gif) => gif.id));
           // A GIF that GIPHY no longer returns is left out, not unstarred.
           // The reader can remove it to free its place in the list.
@@ -729,6 +743,7 @@ export function ComposerGifPicker({
             (gif) => !known.has(gif.id) && known.add(gif.id),
           );
           return {
+            key,
             ids,
             loaded: from + slice.length,
             items: [...shown.items, ...added],
@@ -743,7 +758,9 @@ export function ComposerGifPicker({
       () => {
         if (read.signal.aborted) return;
         setFavoriteFeed((shown) =>
-          shown?.ids === ids ? { ...shown, status: "failed" } : shown,
+          shown?.ids === ids && shown.key === key
+            ? { ...shown, status: "failed" }
+            : shown,
         );
       },
     );
@@ -764,6 +781,7 @@ export function ComposerGifPicker({
       const at = shown.ids.indexOf(gif);
       if (at < 0 && shown.status !== "loading") return shown;
       return {
+        key: shown.key,
         ids: at < 0 ? shown.ids : shown.ids.filter((id) => id !== gif),
         loaded: at >= 0 && at < shown.loaded ? shown.loaded - 1 : shown.loaded,
         items: shown.items.filter((item) => item.id !== gif),
@@ -774,7 +792,12 @@ export function ComposerGifPicker({
   }
 
   const followFavorites = useEffectEvent(
-    (current: Tab, list: GifFavoritesSnapshot, connected: boolean) => {
+    (
+      current: Tab,
+      list: GifFavoritesSnapshot,
+      connected: boolean,
+      key: string,
+    ) => {
       if (current !== "favorites" || list.status !== "ready") return;
       if (!connected) {
         if (
@@ -796,6 +819,7 @@ export function ComposerGifPicker({
       // A pending unstar only hides its GIF; dropFavorite follows a confirmed one.
       if (
         !shown ||
+        shown.key !== key ||
         list.ids.some((id) => !known.has(id)) ||
         (!shown.items.length &&
           shown.status === "loading" &&
@@ -804,6 +828,7 @@ export function ComposerGifPicker({
         if (list.ids.length) loadFavorites(list.ids, 0);
         else if (shown?.ids.length !== 0)
           setFavoriteFeed({
+            key,
             ids: [],
             loaded: 0,
             items: [],
@@ -813,7 +838,10 @@ export function ComposerGifPicker({
       }
     },
   );
-  useEffect(() => followFavorites(tab, saved, online), [tab, saved, online]);
+  useEffect(
+    () => followFavorites(tab, saved, online, gifKey),
+    [tab, saved, online, gifKey],
+  );
 
   const favoriteOrder = useMemo(
     () => new Map(saved.ids.map((value, index) => [value, index])),
@@ -851,6 +879,7 @@ export function ComposerGifPicker({
       !connected ||
       current !== "favorites" ||
       !shown ||
+      shown.key !== gifKey ||
       shown.status !== "ready" ||
       next === null
     )

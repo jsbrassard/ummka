@@ -392,6 +392,72 @@ test("waits offline and loads when the connection returns", async () => {
   await dialog().findByRole("button", { name: "Title a" });
 });
 
+test("a new GIPHY key cancels reads made with the old one and starts over", async () => {
+  const held: ((page: GifPage) => void)[] = [];
+  pages.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        held.push(resolve);
+      }),
+  );
+  const { view, anchor, close, account, dialog } = show({
+    account: favoritesAccount(["f"]),
+  });
+  const rerender = (gifKey: string) =>
+    view.rerender(
+      <ComposerGifPicker
+        gifKey={gifKey}
+        account={account}
+        anchor={anchor}
+        keyboard
+        language="en"
+        online
+        close={close}
+      />,
+    );
+  await waitFor(() => expect(pages).toHaveBeenCalledTimes(1));
+  const first = pages.mock.calls[0][3];
+  rerender("new-key");
+  await waitFor(() => expect(pages).toHaveBeenCalledTimes(2));
+  expect(first.aborted).toBe(true);
+  expect(pages).toHaveBeenLastCalledWith(
+    "new-key",
+    "",
+    0,
+    expect.any(AbortSignal),
+  );
+  // The old answer arrives late and is ignored.
+  await act(async () => held[0](page(["old"], 10)));
+  expect(dialog().queryByRole("button", { name: "Title old" })).toBeNull();
+  await act(async () => held[1](page(["a"], 10)));
+  await dialog().findByRole("button", { name: "Title a" });
+
+  // A list read with one key never continues with another.
+  rerender("third-key");
+  expect(dialog().queryByRole("button", { name: "Title a" })).toBeNull();
+  await waitFor(() => expect(pages).toHaveBeenCalledTimes(3));
+  expect(pages).toHaveBeenLastCalledWith(
+    "third-key",
+    "",
+    0,
+    expect.any(AbortSignal),
+  );
+
+  // Favorites read in flight are cancelled and read again with the new key.
+  byId.mockImplementation(() => new Promise(() => {}));
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  await waitFor(() => expect(byId).toHaveBeenCalledTimes(1));
+  const favorite = byId.mock.calls[0][2];
+  rerender("fourth-key");
+  await waitFor(() => expect(byId).toHaveBeenCalledTimes(2));
+  expect(favorite.aborted).toBe(true);
+  expect(byId).toHaveBeenLastCalledWith(
+    "fourth-key",
+    ["f"],
+    expect.any(AbortSignal),
+  );
+});
+
 test("arrow keys move between GIFs and Enter chooses one", async () => {
   pages.mockResolvedValue({
     results: [gif("a", "A", 100), gif("b", "B", 300), gif("c", "C", 100)],
