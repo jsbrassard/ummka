@@ -46,6 +46,7 @@ const labels = {
     more: "Loading more GIFs…",
     failed: "Couldn’t load GIFs",
     moreFailed: "Couldn’t load more GIFs.",
+    loadMore: "Load more",
     retry: "Retry",
     retryPreview: "Retry preview",
     offline: "GIFs can’t load offline",
@@ -86,6 +87,7 @@ const labels = {
     more: "Загружаем ещё GIF…",
     failed: "Не загрузились GIF",
     moreFailed: "Не загрузились следующие GIF.",
+    loadMore: "Показать ещё",
     retry: "Повторить",
     retryPreview: "Повторить загрузку предпросмотра",
     offline: "Без сети GIF не загрузить",
@@ -121,7 +123,8 @@ const searchDelay = 300;
 const pageMargin = 240;
 // Favorites are read again by ID in slices, most recently starred first.
 const favoriteBatch = 20;
-// Pages left empty by the host's filter or by repeats, read in a row before giving up.
+// Pages left empty by the host's filter or by repeats, read in a row before
+// waiting for the reader to ask for more.
 const emptyPageLimit = 5;
 
 /** Mattermost's picker removes one leading and one trailing colon. */
@@ -447,6 +450,8 @@ type Feed = {
   next: number | null;
   /** Pages in a row that added no GIF. */
   empty: number;
+  /** Empty pages in a row read without the reader asking for more. */
+  limit: number;
   status: "loading" | "ready" | "failed";
 };
 
@@ -560,6 +565,7 @@ export function ComposerGifPicker({
     items: [],
     next: 0,
     empty: 0,
+    limit: emptyPageLimit,
     status: "loading",
   });
   const reading = useRef<AbortController | null>(null);
@@ -597,7 +603,14 @@ export function ComposerGifPicker({
     reading.current = read;
     setFeed((shown) =>
       offset === 0 || shown.term !== source
-        ? { term: source, items: [], next: 0, empty: 0, status: "loading" }
+        ? {
+            term: source,
+            items: [],
+            next: 0,
+            empty: 0,
+            limit: emptyPageLimit,
+            status: "loading",
+          }
         : { ...shown, status: "loading" },
     );
     // A pasted GIPHY link reads that one GIF by ID instead of searching.
@@ -608,6 +621,7 @@ export function ComposerGifPicker({
         items: [],
         next: null,
         empty: 0,
+        limit: emptyPageLimit,
         status: "ready",
       });
       return;
@@ -629,17 +643,15 @@ export function ComposerGifPicker({
             (gif) => !known.has(gif.id) && known.add(gif.id),
           );
           // The host drops refused GIFs but keeps GIPHY's continuation, so a
-          // page may add nothing. Follow it while it advances, for a few pages.
+          // page may add nothing. Keep it while it advances.
           const empty = added.length ? 0 : shown.empty + 1;
           const next = page.nextOffset;
           return {
             term: source,
             items: [...shown.items, ...added],
-            next:
-              next !== null && next > offset && empty < emptyPageLimit
-                ? next
-                : null,
+            next: next !== null && next > offset ? next : null,
             empty,
+            limit: added.length ? emptyPageLimit : shown.limit,
             status: "ready",
           };
         });
@@ -676,6 +688,8 @@ export function ComposerGifPicker({
       !connected ||
       shown.status !== "ready" ||
       shown.next === null ||
+      // After a few pages without a GIF, the reader asks for more.
+      shown.empty >= shown.limit ||
       // Read on past pages without a GIF rather than show an empty list.
       (shown.items.length && !nearEnd(list.current))
     )
@@ -895,8 +909,22 @@ export function ComposerGifPicker({
   const shownTerm = feed.term;
   const first = !feed.items.length;
   const shownLink = giphyLink(shownTerm);
+  // Automatic reads stopped on empty pages. More results may still follow.
+  const paused =
+    online &&
+    feed.status === "ready" &&
+    feed.next !== null &&
+    feed.empty >= feed.limit;
+  // Once the reader asks for more, the edge keeps the first state's place
+  // until the list ends.
+  const asked =
+    feed.limit > emptyPageLimit &&
+    online &&
+    (feed.status !== "ready" || feed.next !== null);
   const state =
     first &&
+    !paused &&
+    !asked &&
     firstState({
       online,
       // An empty page with a continuation is not yet an empty result.
@@ -917,8 +945,8 @@ export function ComposerGifPicker({
               emptyHelp: shownTerm ? text.emptyFor(shownTerm) : undefined,
             }),
     });
-  const pageFailed = !first && feed.status === "failed";
-  const pageLoading = !first && feed.status === "loading";
+  const pageFailed = !state && feed.status === "failed";
+  const pageLoading = !state && feed.status === "loading";
 
   const favoritesFirst = !shownFavorites.length && !unavailable.length;
   // A confirmed empty list needs no connection.
@@ -1104,22 +1132,47 @@ export function ComposerGifPicker({
         >
           {state || (
             <>
-              <GifGrid
-                items={feed.items}
-                label={text.results}
-                untitled={text.untitled}
-                choose={choose}
-                grid={grid}
-                stars={stars}
-                previews={previews}
-              />
-              {(pageLoading || pageFailed) && (
+              {!first && (
+                <GifGrid
+                  items={feed.items}
+                  label={text.results}
+                  untitled={text.untitled}
+                  choose={choose}
+                  grid={grid}
+                  stars={stars}
+                  previews={previews}
+                />
+              )}
+              {(pageLoading || pageFailed || paused) && (
                 <PageEdge
                   surface="list"
                   loading={pageLoading}
                   failed={pageFailed}
-                  description={pageFailed ? text.moreFailed : text.more}
+                  description={
+                    pageFailed ? text.moreFailed : pageLoading ? text.more : ""
+                  }
                 >
+                  {paused && (
+                    <button
+                      className="page-edge__action text-action"
+                      type="button"
+                      onClick={(event) => {
+                        // Focus waits on the edge while the page loads.
+                        event.currentTarget.parentElement?.focus({
+                          preventScroll: true,
+                        });
+                        const from = feed.next;
+                        if (from === null) return;
+                        setFeed((shown) => ({
+                          ...shown,
+                          limit: shown.empty + emptyPageLimit,
+                        }));
+                        load(shownTerm, from);
+                      }}
+                    >
+                      {text.loadMore}
+                    </button>
+                  )}
                   {pageFailed && feed.next !== null && (
                     <button
                       className="page-edge__action text-action"

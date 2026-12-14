@@ -256,22 +256,68 @@ test("continues past a first page that leaves no usable GIF", async () => {
   expect(dialog().queryByText("No GIFs found")).toBeNull();
 });
 
-test("an empty page that does not advance, or too many in a row, ends the list", async () => {
+test("an empty page that does not advance ends the list", async () => {
   pages.mockResolvedValueOnce(page([], 50)).mockResolvedValueOnce(page([], 50));
   const { dialog } = show();
   await dialog().findByText("No GIFs found");
   expect(pages).toHaveBeenCalledTimes(2);
+});
 
-  pages.mockReset();
-  pages.mockImplementation(async (_key, _term, offset) =>
-    page([], offset + 50),
+test("after five empty pages in a row the reader can ask for more", async () => {
+  // The first usable GIF of this search is on its seventh page.
+  pages.mockImplementation(async (_key, term, offset) =>
+    term && offset === 300 ? page(["a"]) : page([], offset + 50),
   );
+  const { dialog } = show();
+  const more = await dialog().findByRole("button", { name: "Load more" });
+  expect(pages).toHaveBeenCalledTimes(5);
+  expect(dialog().queryByText("No GIFs found")).toBeNull();
+  expect(more.classList).toContain("page-edge__action");
+
+  pages.mockClear();
   fireEvent.change(dialog().getByRole("searchbox"), {
     target: { value: "zzzz" },
   });
-  await dialog().findByText("Nothing matches “zzzz”. Try another word.");
+  await waitFor(() => expect(pages).toHaveBeenCalledTimes(5));
+  const next = await dialog().findByRole("button", { name: "Load more" });
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(pages).toHaveBeenCalledTimes(5);
+  expect(pages).toHaveBeenLastCalledWith(
+    "key",
+    "zzzz",
+    200,
+    expect.any(AbortSignal),
+  );
+  // The button reads on from the kept offset, then automatically again.
+  const edge = next.parentElement;
+  next.focus();
+  fireEvent.click(next);
+  expect(document.activeElement).toBe(edge);
+  dialog().getByText("Loading more GIFs…");
+  await dialog().findByRole("button", { name: "Title a" });
+  expect(pages.mock.calls.map(([, , offset]) => offset)).toEqual([
+    0, 50, 100, 150, 200, 250, 300,
+  ]);
+  expect(dialog().queryByRole("button", { name: "Load more" })).toBeNull();
+  expect(dialog().queryByText("Loading GIFs…")).toBeNull();
+});
+
+test("Russian label for reading on past empty pages", async () => {
+  pages.mockImplementation(async (_key, _term, offset) =>
+    page([], offset + 50),
+  );
+  show({ language: "ru" });
+  await screen.findByRole("button", { name: "Показать ещё" });
+});
+
+test("a list that ends after the reader asks for more is empty", async () => {
+  pages.mockImplementation(async (_key, _term, offset) =>
+    page([], offset < 250 ? offset + 50 : null),
+  );
+  const { dialog } = show();
+  fireEvent.click(await dialog().findByRole("button", { name: "Load more" }));
+  await dialog().findByText("No GIFs found");
+  expect(pages).toHaveBeenCalledTimes(6);
 });
 
 test("a failed next page keeps the results and retries from its offset", async () => {
