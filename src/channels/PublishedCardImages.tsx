@@ -332,7 +332,8 @@ function CardImageViewer({
     frame: typeof frame;
     image: HTMLImageElement;
   }>();
-  const { animate } = frame;
+  // A new signed revision decides again whether the image may animate.
+  const animate = read === frame.read ? frame.animate : undefined;
   useEffect(() => {
     if (!animate || motion) return;
     const request = new AbortController();
@@ -346,7 +347,7 @@ function CardImageViewer({
   }, [frame, animate, motion]);
   const shown =
     motion ??
-    (animation?.frame === frame ? animation.image : undefined) ??
+    (animate && animation?.frame === frame ? animation.image : undefined) ??
     frame.image;
   useLayoutEffect(() => {
     // Reuse the element decoded by the signed read. A new src assignment can
@@ -514,7 +515,11 @@ export function PublishedCardImage({
   const ready = state.kind === "ready" && state.scope === scope && !!scope;
   const viewer = opening?.scope === scope ? opening?.button : undefined;
   const visible = images.near;
-  const settled = ready || (state.kind !== "loading" && state.read === read);
+  // A new signed revision keeps the viewport scope. A still keeps its grant,
+  // but only that revision can say whether the image may animate: an animated
+  // image is read again, its still shown and its animation stopped meanwhile.
+  const current = state.kind !== "loading" && state.read === read;
+  const settled = current || (ready && !state.animate);
 
   useEffect(() => {
     if (!read || settled || !visible) return;
@@ -586,7 +591,7 @@ export function PublishedCardImage({
   }>();
   // Changing the setting stops a running animation and releases its grant.
   const reducedMotion = useReducedMotion();
-  const animate = ready ? state.animate : undefined;
+  const animate = ready && current ? state.animate : undefined;
   useEffect(() => {
     if (!animate || reducedMotion) return;
     const frame = state;
@@ -600,7 +605,7 @@ export function PublishedCardImage({
     return () => request.abort();
   }, [animate, reducedMotion, state]);
   const moving =
-    ready && motion?.frame === state && !reducedMotion
+    ready && current && motion?.frame === state && !reducedMotion
       ? motion.image
       : undefined;
 

@@ -435,6 +435,52 @@ test("turning on reduced motion stops a running GIF and releases its animation",
   await waitFor(() => expect(gif.animate).toHaveBeenCalledTimes(2));
 });
 
+test("an edit that keeps the GIF's place stops its animation until the new revision allows one", async () => {
+  preferReducedMotion(false);
+  const gif = animated(9);
+  // Code in the edited text keeps the image but refuses its animation.
+  let answer!: () => void;
+  const readImage = vi.fn((place: { updateAt: number }) =>
+    place.updateAt === 400
+      ? Promise.resolve(gif.frame)
+      : new Promise((resolve) => {
+          answer = () => resolve(sample(10));
+        }),
+  );
+  const connection = account(readImage);
+  const { rerender } = render(body(connection, `![cat](${cat}) here`));
+  show();
+  const open = await screen.findByRole("button", { name: "Open image: cat" });
+  await waitFor(() => expect(gif.animate).toHaveBeenCalledOnce());
+  await act(async () => gif.finish());
+  expect(open.querySelector("img")?.src).toBe(gif.moving.src);
+  const grant: AbortSignal = gif.animate.mock.calls[0][0];
+
+  rerender(
+    body(connection, `![cat](${cat}) and \`code\``, {
+      imageTarget: { ...target, updateAt: 401 },
+    }),
+  );
+  // The still stays usable while the new revision is read.
+  expect(grant.aborted).toBe(true);
+  expect(
+    screen.getByRole("button", { name: "Open image: cat" }).querySelector("img")
+      ?.src,
+  ).toBe(gif.frame.url);
+  await waitFor(() =>
+    expect(readImage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ url: cat, updateAt: 401 }),
+      expect.any(AbortSignal),
+    ),
+  );
+  await act(async () => answer());
+  expect(
+    screen.getByRole("button", { name: "Open image: cat" }).querySelector("img")
+      ?.src,
+  ).toBe(sample(10).url);
+  expect(gif.animate).toHaveBeenCalledOnce();
+});
+
 test("a GIF whose animation fails to decode keeps its still image", async () => {
   preferReducedMotion(false);
   const gif = animated(2);
