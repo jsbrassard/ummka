@@ -88,6 +88,19 @@
   margin-inline-end: 6px;
   vertical-align: middle;
 }
+/* Without a label the control is its icon alone: keep a full target. */
+.post-image-toggle--beside {
+  box-sizing: border-box;
+  justify-content: center;
+  min-inline-size: 32px;
+  min-block-size: 32px;
+}
+@media (max-width: 740px), (pointer: coarse) {
+  .post-image-toggle--beside {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}
 .message-link-card .published-card-image > a {
   display: grid;
   min-width: 0;

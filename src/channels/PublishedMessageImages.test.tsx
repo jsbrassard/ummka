@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   act,
   cleanup,
@@ -284,6 +285,53 @@ test("with collapsed previews an unlisted image keeps a usable link", async () =
   expect(screen.getByRole("link", { name: "cat" }).getAttribute("href")).toBe(
     cat,
   );
+});
+
+test("the control of an inline image is a 32 px target, 44 px on a phone", () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync(
+    `${import.meta.dirname}/message-link-preview.css`,
+    "utf8",
+  );
+  document.head.append(style);
+  try {
+    const rules = [...(style.sheet?.cssRules ?? [])];
+    const size = (items: CSSRule[]) => {
+      const found = items.find(
+        (item): item is CSSStyleRule =>
+          item instanceof CSSStyleRule &&
+          item.selectorText === ".post-image-toggle--beside",
+      );
+      if (!found) throw Error("Missing rule for .post-image-toggle--beside");
+      return [
+        found.style.getPropertyValue("min-inline-size"),
+        found.style.getPropertyValue("min-block-size"),
+      ];
+    };
+    const phone = rules.find(
+      (rule): rule is CSSMediaRule =>
+        rule instanceof CSSMediaRule &&
+        rule.media.mediaText === "(max-width: 740px), (pointer: coarse)",
+    );
+    expect(size(rules)).toEqual(["32px", "32px"]);
+    expect(size([...(phone?.cssRules ?? [])])).toEqual(["44px", "44px"]);
+  } finally {
+    style.remove();
+  }
+  // The Expand control of an inline image carries the sized class.
+  render(
+    body(account(vi.fn()), `![cat](${cat})`, {
+      wrap: (content) => (
+        <MediaPreferences
+          value={{ scope: "ummka:test:", collapsed: true, linkPreviews: true }}
+        >
+          {content}
+        </MediaPreferences>
+      ),
+    }),
+  );
+  const expand = screen.getByRole("button", { name: "Expand cat" });
+  expect(expand.classList.contains("post-image-toggle--beside")).toBe(true);
 });
 
 test("an absent image drops its Collapse control", async () => {
