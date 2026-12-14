@@ -467,7 +467,12 @@ function CardImageViewer({
 
 type ImageState =
   | { kind: "loading"; reservedFailure?: true }
-  | { kind: "failure" | "absent"; read: ReadFrame }
+  | {
+      kind: "failure" | "absent";
+      read: ReadFrame;
+      scope: CardImages["scope"];
+      revision: string;
+    }
   | {
       kind: "ready";
       scope: CardImages["scope"];
@@ -536,7 +541,16 @@ export function PublishedCardImage({
   // read with the same text keeps animating, as after a reply in a thread.
   // When the text changes, a GIF is read again: its still stays and its
   // animation waits for the new answer. Other stills cannot animate.
-  const current = state.kind !== "loading" && state.read === read;
+  // An absent or failed image keeps its answer for the same text and places
+  // too: a reply does not bring back a link's image or retry a failure. The
+  // reader's Retry still reads again.
+  const current =
+    state.kind !== "loading" &&
+    (state.read === read ||
+      (state.kind !== "ready" &&
+        !!scope &&
+        state.scope === scope &&
+        state.revision === revision));
   const [lost, setLost] = useState<ImageState>();
   const animating = ready && state.revision === revision && lost !== state;
   const gif = ready && (!!state.animate || state.format === "image/gif");
@@ -574,7 +588,7 @@ export function PublishedCardImage({
       .then((frame) => {
         if (request.signal.aborted) return;
         if (!frame) {
-          commit({ kind: "absent", read });
+          commit({ kind: "absent", read, scope, revision });
           return;
         }
 
@@ -597,7 +611,7 @@ export function PublishedCardImage({
         // Text keeps the link unless a retry could still bring the image.
         const final =
           inline && !(cause instanceof CardImageTemporarilyUnavailable);
-        commit({ kind: final ? "absent" : "failure", read });
+        commit({ kind: final ? "absent" : "failure", read, scope, revision });
       });
     return () => {
       if (painted.current !== request) request.abort();
@@ -655,14 +669,17 @@ export function PublishedCardImage({
   function invalidate(kind: "failure" | "absent") {
     if (!read) return;
     painted.current?.abort();
-    setState((current) => (current === state ? { kind, read } : current));
+    setState((current) =>
+      current === state ? { kind, read, scope, revision } : current,
+    );
     open(undefined);
   }
   const absent = state.kind === "absent";
   const reportFallback = useEffectEvent(() => onFallback?.());
+  // Each answer reports again, even when a new revision is absent as well.
   useLayoutEffect(() => {
-    if (absent) reportFallback();
-  }, [absent]);
+    if (state.kind === "absent") reportFallback();
+  }, [state]);
   if (absent) return fallback ?? null;
   if ("role" in place && !large)
     return (

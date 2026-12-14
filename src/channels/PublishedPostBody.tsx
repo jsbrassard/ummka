@@ -233,17 +233,18 @@ function MessageImage({
   children: React.ReactNode;
 }) {
   const reader = useContext(MessageImages);
-  // A link that replaced its image needs no Collapse control.
-  const [linkedRead, setLinkedRead] = useState<unknown>();
+  // A link that replaced its image needs no Collapse control. The answer holds
+  // for the signed text and places it was read with, not a reply's updateAt.
+  const [linkedRevision, setLinkedRevision] = useState<string>();
   if (!reader) return link;
-  const { read } = reader.images;
+  const { read, revision } = reader.images;
   return (
     <PostImageDisclosure
       postId={reader.postId}
       place={"inline:" + source}
       label={label}
       language={locale}
-      eligible={!read || linkedRead !== read}
+      eligible={!read || linkedRevision !== revision}
       inline
       // Only the host's signed read can say whether the image is listed.
       // Until then a collapsed image keeps its link usable.
@@ -256,7 +257,7 @@ function MessageImage({
         label={label}
         locale={locale}
         fallback={link}
-        onFallback={() => setLinkedRead(() => read)}
+        onFallback={() => setLinkedRevision(revision)}
       />
     </PostImageDisclosure>
   );

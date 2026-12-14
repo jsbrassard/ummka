@@ -302,6 +302,75 @@ test("an absent image drops its Collapse control", async () => {
   expect(screen.queryByRole("button", { name: "Collapse cat" })).toBeNull();
 });
 
+test("a reply keeps an absent image a plain link without reading it again", async () => {
+  const readImage = vi.fn().mockResolvedValue(null);
+  const connection = account(readImage);
+  const wrap = (content: ReactNode) => (
+    <MediaPreferences
+      value={{ scope: "ummka:test:", collapsed: false, linkPreviews: true }}
+    >
+      {content}
+    </MediaPreferences>
+  );
+  const message = `![cat](${cat})`;
+  const { rerender } = render(body(connection, message, { wrap }));
+  show();
+  await screen.findByRole("link", { name: "cat" });
+  expect(screen.queryByRole("button", { name: "Collapse cat" })).toBeNull();
+  for (const updateAt of [401, 402]) {
+    rerender(
+      body(connection, message, { wrap, imageTarget: { ...target, updateAt } }),
+    );
+    await act(async () => {});
+    expect(screen.getByRole("link", { name: "cat" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Collapse cat" })).toBeNull();
+  }
+  expect(readImage).toHaveBeenCalledOnce();
+  // A new text reads the image again. Still absent, it stays a link.
+  rerender(
+    body(connection, `${message} edited`, {
+      wrap,
+      imageTarget: { ...target, updateAt: 403 },
+    }),
+  );
+  await waitFor(() => expect(readImage).toHaveBeenCalledTimes(2));
+  expect(readImage.mock.calls[1][0]).toMatchObject({ url: cat, updateAt: 403 });
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Collapse cat" })).toBeNull(),
+  );
+  expect(screen.getByRole("link", { name: "cat" })).toBeTruthy();
+});
+
+test("a reply keeps a failed image and its Retry, and a new text reads it again", async () => {
+  const readImage = vi
+    .fn()
+    .mockRejectedValueOnce(new CardImageTemporarilyUnavailable())
+    .mockRejectedValueOnce(new CardImageTemporarilyUnavailable())
+    .mockResolvedValueOnce(sample(19));
+  const connection = account(readImage);
+  const message = `![cat](${cat})`;
+  const { rerender } = render(body(connection, message));
+  show();
+  await screen.findByRole("button", { name: "Retry" });
+  rerender(
+    body(connection, message, { imageTarget: { ...target, updateAt: 401 } }),
+  );
+  await act(async () => {});
+  expect(readImage).toHaveBeenCalledOnce();
+  // The reader's Retry still reads again, with the current revision.
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(readImage).toHaveBeenCalledTimes(2));
+  expect(readImage.mock.calls[1][0]).toMatchObject({ updateAt: 401 });
+  await screen.findByRole("button", { name: "Retry" });
+  rerender(
+    body(connection, `${message} edited`, {
+      imageTarget: { ...target, updateAt: 402 },
+    }),
+  );
+  await screen.findByRole("button", { name: "Open image: cat" });
+  expect(readImage.mock.calls[2][0]).toMatchObject({ updateAt: 402 });
+});
+
 test("a timeline post shows its Markdown image", async () => {
   const readImage = vi.fn().mockResolvedValue(sample(3));
   const connection = account(readImage);
