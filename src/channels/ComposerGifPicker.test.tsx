@@ -1321,6 +1321,41 @@ test("a link pasted while offline from the start shows the offline state", async
   expect(pages).not.toHaveBeenCalled();
 });
 
+test("the search keeps to GIPHY's 50 characters, but a pasted link stays whole", async () => {
+  pages.mockResolvedValue(page(["a"]));
+  const { dialog } = show();
+  await dialog().findByRole("button", { name: "Title a" });
+  const search = dialog().getByRole<HTMLInputElement>("searchbox");
+  // Characters, not UTF-16 units: each cat face is two.
+  const long = `${"ё".repeat(45)}${"🐱".repeat(10)}`;
+  await paste(dialog, long);
+  const bounded = `${"ё".repeat(45)}${"🐱".repeat(5)}`;
+  expect(search.value).toBe(bounded);
+  expect(pages).toHaveBeenLastCalledWith(
+    "key",
+    bounded,
+    0,
+    expect.any(AbortSignal),
+  );
+  const link = `https://giphy.com/gifs/a-rather-long-title-for-this-upload-${pastedId}`;
+  expect(link.length).toBeGreaterThan(50);
+  await paste(dialog, link);
+  expect(search.value).toBe(link);
+  await waitFor(() =>
+    expect(byId).toHaveBeenCalledExactlyOnceWith(
+      "key",
+      [pastedId],
+      expect.any(AbortSignal),
+    ),
+  );
+  // An IME keeps its text until composition ends.
+  fireEvent.compositionStart(search);
+  fireEvent.change(search, { target: { value: "ね".repeat(55) } });
+  expect(search.value).toBe("ね".repeat(55));
+  fireEvent.compositionEnd(search, { target: { value: "ね".repeat(55) } });
+  expect(search.value).toBe("ね".repeat(50));
+});
+
 test("other addresses and bare IDs are searched as typed", async () => {
   pages.mockResolvedValue(page(["a"]));
   const { dialog } = show();

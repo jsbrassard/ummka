@@ -144,7 +144,10 @@ fn reduces_gifs_by_id_in_the_requested_order_without_pagination() {
         "data": [], "meta": { "response_id": "x" },
     }))
     .unwrap();
-    assert_eq!(reduce(&unpaged), Err(GiphyError::InvalidResponse));
+    assert_eq!(
+        reduce(&unpaged, MAX_SEARCH_OFFSET),
+        Err(GiphyError::InvalidResponse)
+    );
 }
 
 #[test]
@@ -170,7 +173,7 @@ fn keeps_only_results_within_the_picker_rating_from_every_source() {
     ];
     let accepted = ["y", "g", "pg", "pg13"];
     // Trending and search share `reduce`.
-    let paged = reduce(&page(data.clone(), 10, 10, 0)).unwrap();
+    let paged = reduce(&page(data.clone(), 10, 10, 0), MAX_SEARCH_OFFSET).unwrap();
     assert_eq!(
         paged
             .results
@@ -239,17 +242,22 @@ fn rejects_unusable_queries_before_sending() {
             term: "cat".into(),
             offset: 0,
         },
-        query("cat", MAX_OFFSET + 1),
-        query(&"c".repeat(MAX_TERM_CHARS + 1), 0),
+        query("", 500),
+        query("cat", 5000),
+        // GIPHY's search term holds at most 50 characters, not bytes.
+        query(&"c".repeat(51), 0),
+        query(&"ё".repeat(51), 0),
         query("cat\ndog", 0),
     ] {
         assert_eq!(invalid.checked().err(), Some(GiphyError::InvalidRequest));
     }
-    assert!(
-        query(&"c".repeat(MAX_TERM_CHARS), MAX_OFFSET)
-            .checked()
-            .is_ok()
-    );
+    for valid in [
+        query("", 499),
+        query("cat", 4999),
+        query(&"ё".repeat(50), 0),
+    ] {
+        assert!(valid.checked().is_ok());
+    }
 }
 
 #[test]
@@ -304,20 +312,23 @@ fn reduces_a_page_to_the_picker_fields_and_skips_nonconforming_results() {
         .as_object_mut()
         .unwrap()
         .remove("fixed_width_still");
-    let reduced = reduce(&page(
-        vec![
-            item("abc123", "  Happy\n\tDance  GIF "),
-            foreign,
-            unsized_preview,
-            json!({ "id": "../x", "images": {} }),
-            json!("not an object"),
-            numeric,
-            no_still,
-        ],
-        100,
-        7,
-        10,
-    ))
+    let reduced = reduce(
+        &page(
+            vec![
+                item("abc123", "  Happy\n\tDance  GIF "),
+                foreign,
+                unsized_preview,
+                json!({ "id": "../x", "images": {} }),
+                json!("not an object"),
+                numeric,
+                no_still,
+            ],
+            100,
+            7,
+            10,
+        ),
+        MAX_SEARCH_OFFSET,
+    )
     .unwrap();
     assert_eq!(reduced.next_offset, Some(17));
     assert_eq!(
@@ -365,7 +376,7 @@ fn reduces_a_page_to_the_picker_fields_and_skips_nonconforming_results() {
 #[test]
 fn ends_pagination_at_the_total_an_empty_page_or_the_offset_limit() {
     let next = |total, count, offset| {
-        reduce(&page(vec![], total, count, offset))
+        reduce(&page(vec![], total, count, offset), MAX_SEARCH_OFFSET)
             .unwrap()
             .next_offset
     };
@@ -374,6 +385,24 @@ fn ends_pagination_at_the_total_an_empty_page_or_the_offset_limit() {
     assert_eq!(next(100, 0, 10), None);
     assert_eq!(next(100_000, 10, 4990), None);
     assert_eq!(next(100_000, 9, 4990), Some(4999));
+}
+
+#[test]
+fn ends_trending_at_its_own_offset_limit() {
+    // The last Trending page: ten entries at offset 490 and a larger total.
+    let data: Vec<Value> = (0..10).map(|n| item(&format!("t{n}"), "")).collect();
+    let trending_query = query("", 490);
+    let (_, trending, _) = trending_query.checked().unwrap();
+    let last = reduce(&page(data.clone(), 100_000, 10, 490), trending.max_offset()).unwrap();
+    assert_eq!(last.results.len(), 10);
+    assert_eq!(last.next_offset, None);
+    let earlier = reduce(&page(data.clone(), 100_000, 9, 490), trending.max_offset()).unwrap();
+    assert_eq!(earlier.next_offset, Some(499));
+    // The same page from Search continues.
+    let search_query = query("cat", 490);
+    let (_, search, _) = search_query.checked().unwrap();
+    let searched = reduce(&page(data, 100_000, 10, 490), search.max_offset()).unwrap();
+    assert_eq!(searched.next_offset, Some(500));
 }
 
 #[test]
@@ -386,7 +415,7 @@ fn refuses_answers_that_are_not_giphy_pages() {
         serde_json::to_vec(&json!({ "data": {}, "pagination": { "total_count": 0, "count": 0, "offset": 0 }, "meta": { "response_id": "x" } })).unwrap(),
         serde_json::to_vec(&json!({ "data": [], "pagination": { "total_count": "1", "count": 0, "offset": 0 }, "meta": { "response_id": "x" } })).unwrap(),
     ] {
-        assert_eq!(reduce(&document), Err(GiphyError::InvalidResponse));
+        assert_eq!(reduce(&document, MAX_SEARCH_OFFSET), Err(GiphyError::InvalidResponse));
     }
 }
 
@@ -546,6 +575,11 @@ mod network {
             ),
             reply("200 OK", "application/json", page(vec![], 0, 0, 0)),
             reply(
+                "200 OK",
+                "application/json",
+                page(vec![item("last", "")], 100_000, 10, 490),
+            ),
+            reply(
                 "403 Forbidden",
                 "application/json",
                 br#"{"message":"Invalid authentication credentials"}"#.to_vec(),
@@ -567,6 +601,9 @@ mod network {
                 next_offset: None
             }
         );
+        // Trending ends at its own offset limit, below Search's.
+        let last = read_page(&http, &query("", 490)).await.unwrap();
+        assert_eq!(last.next_offset, None);
         for expected in [
             GiphyError::Refused,
             GiphyError::Refused,
@@ -592,7 +629,7 @@ mod network {
         }
         // A refused query never opens a connection.
         assert_eq!(
-            read_page(&http, &query("cat", MAX_OFFSET + 1)).await,
+            read_page(&http, &query("", MAX_TRENDING_OFFSET + 1)).await,
             Err(GiphyError::InvalidRequest)
         );
     }

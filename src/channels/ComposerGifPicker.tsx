@@ -127,6 +127,17 @@ const favoriteBatch = 20;
 // waiting for the reader to ask for more.
 const emptyPageLimit = 5;
 
+// GIPHY's search term holds at most 50 characters. The host refuses more.
+const maxTermChars = 50;
+
+/** Search text within GIPHY's limit. A pasted GIPHY link is read by ID. */
+function boundedQuery(value: string) {
+  const chars = Array.from(value);
+  return chars.length <= maxTermChars || giphyLink(value)
+    ? value
+    : chars.slice(0, maxTermChars).join("");
+}
+
 /** Mattermost's picker removes one leading and one trailing colon. */
 function gifFilter(value: string) {
   return value.replace(/^:|:$/g, "");
@@ -899,7 +910,7 @@ export function ComposerGifPicker({
 
   useEffect(() => {
     if (composing) return;
-    const next = gifFilter(query);
+    const next = gifFilter(boundedQuery(query));
     if (next === term) return;
     const timer = setTimeout(() => setTerm(next), searchDelay);
     return () => clearTimeout(timer);
@@ -1110,11 +1121,15 @@ export function ComposerGifPicker({
             spellCheck={false}
             placeholder={text.placeholder}
             value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
+            onChange={(event) => {
+              const { value } = event.currentTarget;
+              // An IME keeps its text until composition ends.
+              setQuery(composing ? value : boundedQuery(value));
+            }}
             onCompositionStart={() => setComposing(true)}
             onCompositionEnd={(event) => {
               setComposing(false);
-              setQuery(event.currentTarget.value);
+              setQuery(boundedQuery(event.currentTarget.value));
             }}
             onKeyDown={(event) => {
               if (

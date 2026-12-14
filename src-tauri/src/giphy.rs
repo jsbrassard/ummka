@@ -28,9 +28,11 @@ const MAX_IDS: usize = 100;
 const RATING: &str = "pg-13";
 /// Ratings at or below `RATING`. GIPHY also rates GIFs `r`.
 const ALLOWED_RATINGS: [&str; 4] = ["y", "g", "pg", "pg-13"];
-// GIPHY rejects larger offsets.
-const MAX_OFFSET: u32 = 4999;
-const MAX_TERM_CHARS: usize = 256;
+// GIPHY's documented limits for each endpoint:
+// https://developers.giphy.com/docs/api/endpoint/
+const MAX_TRENDING_OFFSET: u32 = 499;
+const MAX_SEARCH_OFFSET: u32 = 4999;
+const MAX_TERM_CHARS: usize = 50;
 const MAX_PAGE_BYTES: usize = 1 << 20;
 const MAX_PREVIEW_BYTES: usize = 8 << 20;
 const MAX_URL_BYTES: usize = 2048;
@@ -80,6 +82,15 @@ enum Source<'a> {
 }
 
 impl Source<'_> {
+    /// The largest offset the endpoint accepts. A read by ID has no offset.
+    fn max_offset(&self) -> u32 {
+        match self {
+            Self::Trending => MAX_TRENDING_OFFSET,
+            Self::Search(_) => MAX_SEARCH_OFFSET,
+            Self::Ids(_) => 0,
+        }
+    }
+
     fn url(&self, key: &str, offset: u32) -> Url {
         let mut url = Url::parse(API).unwrap();
         // Same parameters and order as the SDK, without its pingback analytics ID.
@@ -123,19 +134,19 @@ pub(crate) struct GiphyQuery {
 
 impl GiphyQuery {
     fn checked(&self) -> Result<(&str, Source<'_>, u32), GiphyError> {
-        if !is_key(&self.key)
-            || self.offset > MAX_OFFSET
-            || self.term.chars().count() > MAX_TERM_CHARS
-            || self.term.chars().any(char::is_control)
-        {
-            return Err(GiphyError::InvalidRequest);
-        }
         // The term reaches `q` unchanged, including an @channel filter.
         let source = if self.term.is_empty() {
             Source::Trending
         } else {
             Source::Search(&self.term)
         };
+        if !is_key(&self.key)
+            || self.offset > source.max_offset()
+            || self.term.chars().count() > MAX_TERM_CHARS
+            || self.term.chars().any(char::is_control)
+        {
+            return Err(GiphyError::InvalidRequest);
+        }
         Ok((&self.key, source, self.offset))
     }
 }
@@ -282,7 +293,8 @@ fn results(page: &Value) -> Result<&Vec<Value>, GiphyError> {
 
 /// Reduce a GIPHY page to the picker's fields. Results that fail a check are
 /// skipped; an answer without data, pagination or a response ID is refused.
-fn reduce(document: &[u8]) -> Result<GiphyPage, GiphyError> {
+/// The continuation stops at the endpoint's `max_offset`.
+fn reduce(document: &[u8], max_offset: u32) -> Result<GiphyPage, GiphyError> {
     let page: Value = serde_json::from_slice(document).map_err(|_| GiphyError::InvalidResponse)?;
     let data = results(&page)?;
     let Some(pagination) = page.get("pagination") else {
@@ -298,7 +310,7 @@ fn reduce(document: &[u8]) -> Result<GiphyPage, GiphyError> {
     // Like the SDK paginator, continue from offset + count until the total.
     let next = offset.saturating_add(returned);
     let next_offset =
-        (returned > 0 && next < total && next <= u64::from(MAX_OFFSET)).then_some(next as u32);
+        (returned > 0 && next < total && next <= u64::from(max_offset)).then_some(next as u32);
     Ok(GiphyPage {
         results: data.iter().filter_map(gif).collect(),
         next_offset,
@@ -341,7 +353,7 @@ async fn read_page(http: &NativeHttp, query: &GiphyQuery) -> Result<GiphyPage, G
         .send(Request::new(Method::GET, source.url(key, offset)))
         .await?;
     status(&response)?;
-    reduce(&body(response, MAX_PAGE_BYTES).await?)
+    reduce(&body(response, MAX_PAGE_BYTES).await?, source.max_offset())
 }
 
 async fn read_ids(http: &NativeHttp, query: &GiphyIdsQuery) -> Result<Vec<GiphyGif>, GiphyError> {
