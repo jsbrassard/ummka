@@ -130,6 +130,14 @@
     block-size: 44px;
     opacity: 1;
   }
+  /* A failed tile keeps a 44 px band to insert the GIF between star and Retry. */
+  .composer-gif-picker__tile[data-state="failed"] {
+    min-block-size: 132px;
+  }
+  .composer-gif-picker__retry {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
 }
 .composer-gif-picker__footer {
   flex: none;

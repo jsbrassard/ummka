@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   act,
   cleanup,
@@ -618,6 +619,45 @@ test("failed previews show their titles and read again on Retry or reconnect", a
     expect.any(AbortSignal),
   );
   expect(dialog().queryByRole("button", { name: "Retry preview" })).toBeNull();
+});
+
+test("on a phone Retry preview and the star are separate 44 px targets", () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync(
+    `${import.meta.dirname}/composer-gif-picker.css`,
+    "utf8",
+  );
+  document.head.append(style);
+  try {
+    const phone = [...(style.sheet?.cssRules ?? [])].find(
+      (rule): rule is CSSMediaRule =>
+        rule instanceof CSSMediaRule &&
+        rule.media.mediaText === "(max-width: 740px), (pointer: coarse)",
+    );
+    const rule = (selector: string) => {
+      const found = [...(phone?.cssRules ?? [])].find(
+        (item): item is CSSStyleRule =>
+          item instanceof CSSStyleRule && item.selectorText === selector,
+      );
+      if (!found) throw Error(`Missing phone rule for ${selector}`);
+      return found.style;
+    };
+    const px = (value: string) => Number.parseFloat(value);
+    const star = rule(".composer-gif-picker__star");
+    const retry = rule(".composer-gif-picker__retry");
+    const tile = rule('.composer-gif-picker__tile[data-state="failed"]');
+    expect([star.inlineSize, star.blockSize]).toEqual(["44px", "44px"]);
+    expect([
+      retry.getPropertyValue("min-inline-size"),
+      retry.getPropertyValue("min-block-size"),
+    ]).toEqual(["44px", "44px"]);
+    // The star at the top and Retry at the bottom leave a band for the GIF.
+    expect(px(tile.getPropertyValue("min-block-size"))).toBeGreaterThanOrEqual(
+      px(star.blockSize) + px(retry.getPropertyValue("min-block-size")) + 44,
+    );
+  } finally {
+    style.remove();
+  }
 });
 
 test("a preview the WebView cannot decode fails like a refused read", async () => {
