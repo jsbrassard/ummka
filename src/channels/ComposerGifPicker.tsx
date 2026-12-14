@@ -688,11 +688,15 @@ export function ComposerGifPicker({
 
   const [favoriteFeed, setFavoriteFeed] = useState<FavoriteFeed | null>(null);
   const favoriteReading = useRef<AbortController | null>(null);
-  function loadFavorites(ids: readonly string[], from: number) {
+  function loadFavorites(
+    ids: readonly string[],
+    from: number,
+    count = favoriteBatch,
+  ) {
     favoriteReading.current?.abort();
     const read = new AbortController();
     favoriteReading.current = read;
-    const slice = ids.slice(from, from + favoriteBatch);
+    const slice = ids.slice(from, from + count);
     setFavoriteFeed((shown) =>
       from === 0 || shown?.ids !== ids
         ? { ids, loaded: 0, items: [], missing: [], status: "loading" }
@@ -734,7 +738,8 @@ export function ComposerGifPicker({
 
   /**
    * A confirmed unstar shifts the later IDs. Take it out of the read list and
-   * its loaded slices so the next slice continues from the saved list.
+   * its loaded slices so the next slice continues from the saved list. The ID
+   * that moved into the loaded slices is read without waiting for a scroll.
    */
   function dropFavorite(gif: string) {
     // A slice in flight was cut from the old list. It starts again from here.
@@ -836,9 +841,12 @@ export function ComposerGifPicker({
       next === null
     )
       return;
+    // Slices end on a batch boundary unless an unstar emptied a place in one.
+    const refill = (favoriteBatch - (next % favoriteBatch)) % favoriteBatch;
     // Read on past GIFs that GIPHY removed rather than show an empty tab.
-    if (shownFavorites.length && !nearEnd(favoriteList.current)) return;
-    loadFavorites(shown.ids, next);
+    if (!refill && shownFavorites.length && !nearEnd(favoriteList.current))
+      return;
+    loadFavorites(shown.ids, next, refill || favoriteBatch);
   }
   const continueFavoritesAfterRender = useEffectEvent(continueFavorites);
   useLayoutEffect(

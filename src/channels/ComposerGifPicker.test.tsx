@@ -994,7 +994,14 @@ test("a confirmed unstar on the first slice recomputes the loaded slices and the
   await waitFor(() =>
     expect(account.removeGifFavorite).toHaveBeenCalledExactlyOnceWith("f5"),
   );
-  // The 20 remaining IDs continue after the 19 loaded ones.
+  // f20 moved into the loaded slice. It appears without a scroll, and the
+  // 20 remaining IDs are then all loaded.
+  await favorites.findByRole("button", { name: "Title f20" });
+  expect(byId).toHaveBeenLastCalledWith(
+    "key",
+    ["f20"],
+    expect.any(AbortSignal),
+  );
   const scroll = dialog().getByRole("tabpanel", { name: "Favorites" });
   Object.defineProperties(scroll, {
     clientHeight: { configurable: true, value: 300 },
@@ -1002,12 +1009,7 @@ test("a confirmed unstar on the first slice recomputes the loaded slices and the
   });
   scroll.scrollTop = 600;
   fireEvent.scroll(scroll);
-  await favorites.findByRole("button", { name: "Title f20" });
-  expect(byId).toHaveBeenLastCalledWith(
-    "key",
-    ["f20"],
-    expect.any(AbortSignal),
-  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(byId).toHaveBeenCalledTimes(2);
 
   // f3 is back on GIPHY. Unstarring and starring it again reads it anew.
