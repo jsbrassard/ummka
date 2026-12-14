@@ -475,6 +475,11 @@ type FavoriteFeed = {
   key: string;
   ids: readonly string[];
   loaded: number;
+  /**
+   * Where `loaded` ends once the read from `loaded` succeeds. A failed or
+   * paused read keeps it, so the same range is read again.
+   */
+  until?: number;
   items: GifResult[];
   /** Saved IDs that a successful lookup no longer returned. */
   missing: string[];
@@ -743,15 +748,27 @@ export function ComposerGifPicker({
     favoriteReading.current = read;
     const slice = ids.slice(from, from + count);
     const key = gifKey;
+    const until = from + slice.length;
     setFavoriteFeed((shown) =>
       shown?.key !== key || (!keep && (from === 0 || shown.ids !== ids))
-        ? { key, ids, loaded: 0, items: [], missing: [], status: "loading" }
-        : { ...shown, ids, loaded: from, status: "loading" },
+        ? {
+            key,
+            ids,
+            loaded: 0,
+            until,
+            items: [],
+            missing: [],
+            status: "loading",
+          }
+        : { ...shown, ids, loaded: from, until, status: "loading" },
     );
     const parts: string[][] = [];
     for (let at = 0; at < slice.length; at += maxIdsPerRead)
       parts.push(slice.slice(at, at + maxIdsPerRead));
-    Promise.all(parts.map((part) => readGifsById(key, part, read.signal))).then(
+    // One failed part fails the range. The others stop.
+    const range = new AbortController();
+    const signal = AbortSignal.any([read.signal, range.signal]);
+    Promise.all(parts.map((part) => readGifsById(key, part, signal))).then(
       (results) => {
         if (read.signal.aborted) return;
         const gifs = results.flat();
@@ -771,7 +788,7 @@ export function ComposerGifPicker({
           return {
             key,
             ids,
-            loaded: from + slice.length,
+            loaded: until,
             items: [...items, ...added],
             missing: [
               ...shown.missing.filter((id) => !asked.has(id)),
@@ -782,6 +799,7 @@ export function ComposerGifPicker({
         });
       },
       () => {
+        range.abort();
         if (read.signal.aborted) return;
         setFavoriteFeed((shown) =>
           shown?.ids === ids && shown.key === key
@@ -792,6 +810,17 @@ export function ComposerGifPicker({
     );
   }
   useEffect(() => () => favoriteReading.current?.abort(), []);
+
+  /** Reads the range that failed or paused again, keeping the shown GIFs. */
+  function resumeFavorites(shown: FavoriteFeed) {
+    const { ids, loaded, until = 0 } = shown;
+    loadFavorites(
+      ids,
+      loaded,
+      until > loaded ? until - loaded : favoriteBatch,
+      true,
+    );
+  }
 
   /**
    * A confirmed unstar shifts the later IDs. Take it out of the read list and
@@ -810,6 +839,10 @@ export function ComposerGifPicker({
         key: shown.key,
         ids: at < 0 ? shown.ids : shown.ids.filter((id) => id !== gif),
         loaded: at >= 0 && at < shown.loaded ? shown.loaded - 1 : shown.loaded,
+        until:
+          shown.until !== undefined && at >= 0 && at < shown.until
+            ? shown.until - 1
+            : shown.until,
         items: shown.items.filter((item) => item.id !== gif),
         missing: shown.missing.filter((id) => id !== gif),
         status: shown.status === "loading" ? "ready" : shown.status,
@@ -843,6 +876,7 @@ export function ComposerGifPicker({
       ...shown,
       ids,
       loaded,
+      until: undefined,
       status: shown.status === "loading" ? "ready" : shown.status,
     });
   }
@@ -948,6 +982,11 @@ export function ComposerGifPicker({
       next === null
     )
       return;
+    // A paused or interrupted range is read again before any new slice.
+    if (shown.until !== undefined && shown.until > next) {
+      resumeFavorites(shown);
+      return;
+    }
     // Slices end on a batch boundary unless an unstar emptied a place in one.
     const refill = (favoriteBatch - (next % favoriteBatch)) % favoriteBatch;
     // Read on past GIFs that GIPHY removed rather than show an empty tab.
@@ -1073,8 +1112,7 @@ export function ComposerGifPicker({
           loading: text.favoritesLoading,
           failed: text.favoritesFailed,
           retry: () => {
-            if (favoriteFeed)
-              loadFavorites(favoriteFeed.ids, favoriteFeed.loaded);
+            if (favoriteFeed) resumeFavorites(favoriteFeed);
           },
           retryLabel: text.retry,
           offline: text.offline,
@@ -1340,13 +1378,7 @@ export function ComposerGifPicker({
                       className="page-edge__action text-action"
                       type="button"
                       onClick={() => {
-                        if (online)
-                          loadFavorites(
-                            favoriteFeed.ids,
-                            favoriteFeed.loaded,
-                            favoriteBatch,
-                            true,
-                          );
+                        if (online) resumeFavorites(favoriteFeed);
                       }}
                     >
                       {text.retry}

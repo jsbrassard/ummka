@@ -1328,6 +1328,131 @@ test("reading the loaded favorites again asks GIPHY for at most 100 IDs at a tim
   ]);
 });
 
+/** Loads `count` favorites, then stars a new GIF from the GIPHY tab. */
+async function starAfterFavorites(count: number) {
+  pages.mockResolvedValue(page(["new"]));
+  const ids = Array.from({ length: count }, (_, n) => `f${n}`);
+  const account = favoritesAccount(ids);
+  const shown = show({ account });
+  const { dialog } = shown;
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  await panel(dialog, "Favorites").findByRole("button", { name: "Title f19" });
+  await readFavoritesTo(dialog, `f${Math.floor(count / 20) * 20 - 1}`);
+  fireEvent.click(dialog().getByRole("tab", { name: "GIPHY" }));
+  fireEvent.click(starOf(panel(dialog, "GIPHY"), "Title new"));
+  await waitFor(() => expect(account.addGifFavorite).toHaveBeenCalled());
+  byId.mockClear();
+  return { ...shown, ids };
+}
+
+function pageRetry(dialog: () => ReturnType<typeof within>) {
+  return panel(dialog, "Favorites").findByRole("button", { name: "Retry" });
+}
+
+test("a failed refresh after a new star retries its whole range and continuation", async () => {
+  const { dialog, ids } = await starAfterFavorites(41);
+  byId.mockRejectedValueOnce(new Error("offline"));
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  const favorites = panel(dialog, "Favorites");
+  fireEvent.click(await pageRetry(dialog));
+  // The loaded GIFs stay while the same 41 IDs are read again.
+  expect(titles(favorites)).toEqual(columnOrder(ids.slice(0, 40)));
+  await favorites.findByRole("button", { name: "Title new" });
+  const range = ["new", ...ids.slice(0, 40)];
+  expect(byId.mock.calls.slice(0, 2).map(([, wanted]) => wanted)).toEqual([
+    range,
+    range,
+  ]);
+  // The continuation goes on after f39.
+  await favorites.findByRole("button", { name: "Title f40" });
+  expect(byId).toHaveBeenLastCalledWith(
+    "key",
+    ["f40"],
+    expect.any(AbortSignal),
+  );
+  expect(titles(favorites)).toEqual(columnOrder(["new", ...ids]));
+});
+
+test("a refresh past 100 IDs that fails on its second read retries both reads", async () => {
+  const { dialog, ids } = await starAfterFavorites(120);
+  let first!: AbortSignal;
+  byId
+    .mockImplementationOnce((_key, _wanted, signal) => {
+      first = signal;
+      return new Promise<GifResult[]>(() => {});
+    })
+    .mockRejectedValueOnce(new Error("offline"));
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  const retry = await pageRetry(dialog);
+  // The other read of the failed range stops.
+  expect(first.aborted).toBe(true);
+  fireEvent.click(retry);
+  await panel(dialog, "Favorites").findByRole("button", { name: "Title new" });
+  const order = ["new", ...ids];
+  expect(byId.mock.calls.map(([, wanted]) => wanted)).toEqual([
+    order.slice(0, 100),
+    order.slice(100),
+    order.slice(0, 100),
+    order.slice(100),
+  ]);
+  expect(titles(panel(dialog, "Favorites"))).toEqual(columnOrder(order));
+});
+
+test("a refresh paused offline reads the same range when the connection returns", async () => {
+  const { dialog, ids, view, account, anchor, close } =
+    await starAfterFavorites(41);
+  byId.mockImplementationOnce(() => new Promise<GifResult[]>(() => {}));
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  await waitFor(() => expect(byId).toHaveBeenCalledOnce());
+  const picker = (online: boolean) => (
+    <ComposerGifPicker
+      gifKey="key"
+      account={account}
+      anchor={anchor}
+      keyboard
+      language="en"
+      online={online}
+      close={close}
+    />
+  );
+  view.rerender(picker(false));
+  expect(byId.mock.calls[0][2].aborted).toBe(true);
+  view.rerender(picker(true));
+  const favorites = panel(dialog, "Favorites");
+  await favorites.findByRole("button", { name: "Title new" });
+  const range = ["new", ...ids.slice(0, 40)];
+  expect(byId.mock.calls.slice(0, 2).map(([, wanted]) => wanted)).toEqual([
+    range,
+    range,
+  ]);
+});
+
+test("an unstar during a refresh reads the rest of its range again", async () => {
+  const { dialog, ids, account } = await starAfterFavorites(41);
+  byId.mockImplementationOnce(() => new Promise<GifResult[]>(() => {}));
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  await waitFor(() => expect(byId).toHaveBeenCalledOnce());
+  const favorites = panel(dialog, "Favorites");
+  fireEvent.click(starOf(favorites, "Title f5"));
+  await waitFor(() =>
+    expect(account.removeGifFavorite).toHaveBeenCalledWith("f5"),
+  );
+  await favorites.findByRole("button", { name: "Title new" });
+  const rest = ["new", ...ids.slice(0, 40).filter((id) => id !== "f5")];
+  expect(byId.mock.calls[1][1]).toEqual(rest);
+  expect(titles(favorites)).toEqual(columnOrder(rest));
+  // The range ends on a slice boundary. The continuation waits for a scroll.
+  await readFavoritesTo(dialog, "f40");
+  expect(byId).toHaveBeenLastCalledWith(
+    "key",
+    ["f40"],
+    expect.any(AbortSignal),
+  );
+  expect(titles(favorites)).toEqual(
+    columnOrder(["new", ...ids.filter((id) => id !== "f5")]),
+  );
+});
+
 const pastedId = "xT4uQulxzV39haRFjG";
 
 async function paste(dialog: () => ReturnType<typeof within>, text: string) {
