@@ -843,7 +843,7 @@ export const PublishedPostBody = memo(function PublishedPostBody({
   );
   const body = useRef<HTMLDivElement>(null);
   const imageOrder = useMemo(() => messageImageOrder(document), [document]);
-  const images = useVisiblePostImages(body, imageTarget, imageOrder);
+  const images = useVisiblePostImages(body, imageTarget, imageOrder, message);
   const imagePost = imageTarget?.id;
   const messageImages = useMemo(
     () => (images && imagePost ? { postId: imagePost, images } : null),

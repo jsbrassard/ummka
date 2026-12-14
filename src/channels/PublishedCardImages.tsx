@@ -43,7 +43,8 @@ type NativeView = Awaited<ReturnType<Connection["openCardImageView"]>>;
 type ReadRequest = Parameters<NativeView["readImage"]>[0];
 type Frame = NonNullable<Awaited<ReturnType<NativeView["readImage"]>>>;
 type Bounds = Pick<ReadRequest, "maxWidth" | "maxHeight">;
-type Target = Pick<LocalPost, "channelId" | "id" | "updateAt">;
+type Target = Pick<LocalPost, "channelId" | "id" | "updateAt"> &
+  Partial<Pick<LocalPost, "message">>;
 type Size = { width: number; height: number };
 
 export const CardImageConnection = createContext<{
@@ -143,15 +144,18 @@ export function useVisibleCardImages(
   cards: readonly IntegrationCard[],
 ) {
   const order = useMemo(() => orderedImagePlaces(cards), [cards]);
-  return useVisiblePostImages(root, target, order);
+  return useVisiblePostImages(root, target, order, target?.message);
 }
 
 // Images of one post share a native view while its root is near the viewport.
 // `order` names the ordered places; a change opens a new signed reader.
+// `text` is the post's message at `updateAt`, the signed text that decides
+// whether an image may animate.
 export function useVisiblePostImages(
   root: RefObject<HTMLElement | null>,
   target: Target | undefined,
   order: string | null,
+  text?: string,
 ) {
   const account = useContext(CardImageConnection);
   const enabled = Boolean(
@@ -206,14 +210,18 @@ export function useVisiblePostImages(
     !visible.signal.aborted
       ? visible.signal
       : undefined;
+  // The host grants animation from the signed text and image places alone. A
+  // reply in a thread changes only its root's updateAt, so a revision with the
+  // same text and places keeps the answer. Without the text, every one counts.
+  const revision = JSON.stringify([order, text ?? updateAt]);
   // A reordered snapshot can replace a signed slot even at the same timestamp.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: The signed reader belongs to the ordered image places.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The signed reader belongs to the ordered image places and the text they were read with.
   const read = useMemo(
     () =>
       scope && connection && channelId && id && updateAt
         ? openObservation(connection, { channelId, id, updateAt }, scope)
         : undefined,
-    [scope, connection, channelId, id, updateAt, order],
+    [scope, connection, channelId, id, updateAt, revision],
   );
   const hidden =
     denied &&
@@ -221,7 +229,7 @@ export function useVisiblePostImages(
     denied.postKey === postKey &&
     denied.updateAt === updateAt;
   return enabled && !hidden
-    ? { postKey, scope, read, near: visible?.near === true }
+    ? { postKey, scope, read, revision, near: visible?.near === true }
     : null;
 }
 
@@ -271,6 +279,8 @@ function imageBounds(place: CardImagePlace): Bounds {
 function CardImageViewer({
   frame,
   motion,
+  animate,
+  onAnimationLost,
   read,
   place,
   onUnavailable,
@@ -282,6 +292,9 @@ function CardImageViewer({
   frame: Extract<ImageState, { kind: "ready" }>;
   // An animation already decoded for the message text.
   motion?: HTMLImageElement;
+  // Present while the signed text still lets the frame animate.
+  animate?: Frame["animate"];
+  onAnimationLost: () => void;
   read: ReadFrame;
   place: CardImagePlace;
   onUnavailable: (kind: "failure" | "absent") => void;
@@ -332,8 +345,7 @@ function CardImageViewer({
     frame: typeof frame;
     image: HTMLImageElement;
   }>();
-  // A new signed revision decides again whether the image may animate.
-  const animate = read === frame.read ? frame.animate : undefined;
+  const animationLost = useEffectEvent(onAnimationLost);
   useEffect(() => {
     if (!animate || motion) return;
     const request = new AbortController();
@@ -341,7 +353,9 @@ function CardImageViewer({
       (image) => {
         if (!request.signal.aborted) setAnimation({ frame, image });
       },
-      () => {},
+      () => {
+        if (!request.signal.aborted) animationLost();
+      },
     );
     return () => request.abort();
   }, [frame, animate, motion]);
@@ -458,6 +472,8 @@ type ImageState =
       kind: "ready";
       scope: CardImages["scope"];
       read: ReadFrame;
+      // The signed text and places the frame was read with.
+      revision: string;
       size: Size;
       url: string;
       originalDigest: string;
@@ -511,19 +527,31 @@ export function PublishedCardImage({
   }>();
   const painted = useRef<AbortController | undefined>(undefined);
   useLayoutEffect(() => () => painted.current?.abort(), []);
-  const { read, scope } = images;
+  const { read, scope, revision } = images;
   const ready = state.kind === "ready" && state.scope === scope && !!scope;
   const viewer = opening?.scope === scope ? opening?.button : undefined;
   const visible = images.near;
-  // A new signed revision keeps the viewport scope. A still keeps its grant,
-  // but only that revision can say whether the image may animate: an animated
-  // image is read again, its still shown and its animation stopped meanwhile.
+  // A new signed revision keeps the viewport scope, and a frame keeps its
+  // grant. Only the signed text says whether an image may animate, so a frame
+  // read with the same text keeps animating, as after a reply in a thread.
+  // When the text changes, a GIF is read again: its still stays and its
+  // animation waits for the new answer. Other stills cannot animate.
   const current = state.kind !== "loading" && state.read === read;
-  const settled = current || (ready && !state.animate);
+  const [lost, setLost] = useState<ImageState>();
+  const animating = ready && state.revision === revision && lost !== state;
+  const gif = ready && (!!state.animate || state.format === "image/gif");
+  const settled = current || (ready && (animating || !gif));
+  // An older reader can refuse a new animation once the host knows a newer
+  // revision. Read the frame again with the current one.
+  const animationLost = useEffectEvent((frame: ImageState) => {
+    if (frame.kind === "ready" && frame.read !== read) setLost(frame);
+  });
 
   useEffect(() => {
     if (!read || settled || !visible) return;
     const request = new AbortController();
+    // A failed read again keeps the still image that is already shown.
+    const shown = ready;
     const deliberate = retry !== retried.current;
     retried.current = retry;
     const commit = (status: ImageState) => {
@@ -554,6 +582,7 @@ export function PublishedCardImage({
           kind: "ready",
           scope,
           read,
+          revision,
           size: { width: frame.sourceWidth, height: frame.sourceHeight },
           format: frame.format,
           url: frame.url,
@@ -564,7 +593,7 @@ export function PublishedCardImage({
         });
       })
       .catch((cause) => {
-        if (request.signal.aborted) return;
+        if (request.signal.aborted || shown) return;
         // Text keeps the link unless a retry could still bring the image.
         const final =
           inline && !(cause instanceof CardImageTemporarilyUnavailable);
@@ -573,7 +602,19 @@ export function PublishedCardImage({
     return () => {
       if (painted.current !== request) request.abort();
     };
-  }, [read, scope, retry, place, large, inline, settled, visible, owner]);
+  }, [
+    read,
+    scope,
+    revision,
+    retry,
+    place,
+    large,
+    inline,
+    settled,
+    ready,
+    visible,
+    owner,
+  ]);
 
   useLayoutEffect(() => {
     const anchor = scroll.current;
@@ -591,7 +632,7 @@ export function PublishedCardImage({
   }>();
   // Changing the setting stops a running animation and releases its grant.
   const reducedMotion = useReducedMotion();
-  const animate = ready && current ? state.animate : undefined;
+  const animate = animating ? state.animate : undefined;
   useEffect(() => {
     if (!animate || reducedMotion) return;
     const frame = state;
@@ -600,12 +641,14 @@ export function PublishedCardImage({
       (image) => {
         if (!request.signal.aborted) setMotion({ frame, image });
       },
-      () => {},
+      () => {
+        if (!request.signal.aborted) animationLost(frame);
+      },
     );
     return () => request.abort();
   }, [animate, reducedMotion, state]);
   const moving =
-    ready && current && motion?.frame === state && !reducedMotion
+    animating && motion?.frame === state && !reducedMotion
       ? motion.image
       : undefined;
 
@@ -719,6 +762,8 @@ export function PublishedCardImage({
         <CardImageViewer
           frame={state}
           motion={moving}
+          animate={animate}
+          onAnimationLost={() => animationLost(state)}
           read={read}
           place={place}
           onUnavailable={invalidate}

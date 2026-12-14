@@ -481,6 +481,158 @@ test("an edit that keeps the GIF's place stops its animation until the new revis
   expect(gif.animate).toHaveBeenCalledOnce();
 });
 
+test("an edit that removes what refused a GIF's animation lets it animate", async () => {
+  preferReducedMotion(false);
+  const gif = animated(11);
+  // Code in the first text keeps the image still.
+  const readImage = vi.fn((place: { updateAt: number }) =>
+    Promise.resolve(place.updateAt === 400 ? sample(12) : gif.frame),
+  );
+  const connection = account(readImage);
+  const { rerender } = render(body(connection, `![cat](${cat}) and \`code\``));
+  show();
+  const open = await screen.findByRole("button", { name: "Open image: cat" });
+  expect(open.querySelector("img")?.src).toBe(sample(12).url);
+  rerender(
+    body(connection, `![cat](${cat}) and code`, {
+      imageTarget: { ...target, updateAt: 401 },
+    }),
+  );
+  await waitFor(() => expect(gif.animate).toHaveBeenCalledOnce());
+  await act(async () => gif.finish());
+  expect(readImage).toHaveBeenCalledTimes(2);
+  expect(readImage.mock.calls[1][0]).toMatchObject({ url: cat, updateAt: 401 });
+  expect(open.querySelector("img")?.src).toBe(gif.moving.src);
+});
+
+test("a reply in the thread neither reads nor restarts the root message's GIF", async () => {
+  preferReducedMotion(false);
+  const gif = animated(13);
+  const readImage = vi.fn().mockResolvedValue(gif.frame);
+  const connection = account(readImage);
+  const message = `![cat](${cat}) here`;
+  const { rerender } = render(body(connection, message));
+  show();
+  const open = await screen.findByRole("button", { name: "Open image: cat" });
+  await waitFor(() => expect(gif.animate).toHaveBeenCalledOnce());
+  await act(async () => gif.finish());
+  const grant: AbortSignal = gif.animate.mock.calls[0][0];
+  for (const updateAt of [401, 402]) {
+    rerender(
+      body(connection, message, { imageTarget: { ...target, updateAt } }),
+    );
+    await act(async () => {});
+    expect(open.querySelector("img")?.src).toBe(gif.moving.src);
+  }
+  expect(grant.aborted).toBe(false);
+  expect(gif.animate).toHaveBeenCalledOnce();
+  expect(readImage).toHaveBeenCalledOnce();
+  expect(connection.openCardImageView).toHaveBeenCalledOnce();
+});
+
+test("a GIF that its older reader can no longer animate is read again", async () => {
+  let reduce = false;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      get matches() {
+        return reduce && query === "(prefers-reduced-motion: reduce)";
+      },
+      addEventListener(_type: string, listener: () => void) {
+        listeners.add(listener);
+      },
+      removeEventListener(_type: string, listener: () => void) {
+        listeners.delete(listener);
+      },
+    })),
+  );
+  const motion = (next: boolean) =>
+    act(() => {
+      reduce = next;
+      for (const listener of listeners) listener();
+    });
+  const first = animated(14);
+  const second = animated(15);
+  const readImage = vi.fn((place: { updateAt: number }) =>
+    Promise.resolve(place.updateAt === 400 ? first.frame : second.frame),
+  );
+  const connection = account(readImage);
+  const message = `![cat](${cat})`;
+  const { rerender } = render(body(connection, message));
+  show();
+  const open = await screen.findByRole("button", { name: "Open image: cat" });
+  await act(async () => first.finish());
+  motion(true);
+  rerender(
+    body(connection, message, { imageTarget: { ...target, updateAt: 401 } }),
+  );
+  await act(async () => {});
+  expect(readImage).toHaveBeenCalledOnce();
+  // The host knows the reply, so the first reader refuses a new animation.
+  first.animate.mockRejectedValueOnce(new Error("Superseded"));
+  motion(false);
+  await waitFor(() => expect(second.animate).toHaveBeenCalledOnce());
+  expect(readImage.mock.calls[1][0]).toMatchObject({ updateAt: 401 });
+  await act(async () => second.finish());
+  expect(open.querySelector("img")?.src).toBe(second.moving.src);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a failed read after an edit keeps the GIF's still image without Retry", async () => {
+  preferReducedMotion(false);
+  const gif = animated(16);
+  const readImage = vi.fn((place: { updateAt: number }) =>
+    place.updateAt === 400
+      ? Promise.resolve(gif.frame)
+      : Promise.reject(new CardImageTemporarilyUnavailable()),
+  );
+  const connection = account(readImage);
+  const { rerender } = render(body(connection, `![cat](${cat})`));
+  show();
+  const open = await screen.findByRole("button", { name: "Open image: cat" });
+  await act(async () => gif.finish());
+  rerender(
+    body(connection, `![cat](${cat}) \`code\``, {
+      imageTarget: { ...target, updateAt: 401 },
+    }),
+  );
+  await waitFor(() => expect(readImage).toHaveBeenCalledTimes(2));
+  await act(async () => {});
+  expect(open.isConnected).toBe(true);
+  expect(open.querySelector("img")?.src).toBe(gif.frame.url);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("the viewer reads a GIF again when its older reader refuses the animation", async () => {
+  preferReducedMotion(true);
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  const first = animated(17);
+  const second = animated(18);
+  const readImage = vi.fn((place: { updateAt: number }) =>
+    Promise.resolve(place.updateAt === 400 ? first.frame : second.frame),
+  );
+  const connection = account(readImage);
+  const message = `![cat](${cat})`;
+  const { rerender } = render(body(connection, message));
+  show();
+  const open = await screen.findByRole("button", { name: "Open image: cat" });
+  rerender(
+    body(connection, message, { imageTarget: { ...target, updateAt: 401 } }),
+  );
+  first.animate.mockRejectedValueOnce(new Error("Superseded"));
+  fireEvent.click(open);
+  await waitFor(() => expect(second.animate).toHaveBeenCalledOnce());
+  await act(async () => second.finish());
+  expect(screen.getByRole("dialog").querySelector("img")).toBe(second.moving);
+});
+
 test("a GIF whose animation fails to decode keeps its still image", async () => {
   preferReducedMotion(false);
   const gif = animated(2);
