@@ -1238,6 +1238,96 @@ test("a GIF starred on the GIPHY tab appears first among favorites", async () =>
   );
 });
 
+/** Scrolls the Favorites tab near its end until `last` is shown. */
+async function readFavoritesTo(
+  dialog: () => ReturnType<typeof within>,
+  last: string,
+) {
+  const scroll = dialog().getByRole("tabpanel", { name: "Favorites" });
+  Object.defineProperties(scroll, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1000 },
+  });
+  const favorites = panel(dialog, "Favorites");
+  for (let read = 0; read < 10; read++) {
+    if (favorites.queryByRole("button", { name: `Title ${last}` })) return;
+    scroll.scrollTop = 600;
+    fireEvent.scroll(scroll);
+    // One slice per scroll: the pane is no longer near its end.
+    scroll.scrollTop = 0;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  throw Error(`${last} was not read`);
+}
+
+test("a new star keeps every loaded favorite slice and its continuation", async () => {
+  pages.mockResolvedValue(page(["new"]));
+  const ids = Array.from({ length: 41 }, (_, n) => `f${n}`);
+  const account = favoritesAccount(ids);
+  const { dialog } = show({ account });
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  const favorites = panel(dialog, "Favorites");
+  await favorites.findByRole("button", { name: "Title f19" });
+  await readFavoritesTo(dialog, "f39");
+  expect(byId).toHaveBeenCalledTimes(2);
+  expect(favorites.queryByRole("button", { name: "Title f40" })).toBeNull();
+
+  fireEvent.click(dialog().getByRole("tab", { name: "GIPHY" }));
+  fireEvent.click(starOf(panel(dialog, "GIPHY"), "Title new"));
+  await waitFor(() =>
+    expect(account.addGifFavorite).toHaveBeenCalledExactlyOnceWith("new"),
+  );
+  // The loaded slices are read again in the saved order. Their GIFs stay
+  // usable meanwhile.
+  let answer = () => {};
+  byId.mockImplementationOnce(
+    (_key, wanted) =>
+      new Promise<GifResult[]>((resolve) => {
+        answer = () => resolve(wanted.map((id) => gif(id)));
+      }),
+  );
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  await waitFor(() => expect(byId).toHaveBeenCalledTimes(3));
+  expect(byId).toHaveBeenLastCalledWith(
+    "key",
+    ["new", ...ids.slice(0, 40)],
+    expect.any(AbortSignal),
+  );
+  expect(titles(favorites)).toEqual(columnOrder(ids.slice(0, 40)));
+  act(() => answer());
+  await favorites.findByRole("button", { name: "Title new" });
+  // The continuation goes on after f39, not from the second slice.
+  await favorites.findByRole("button", { name: "Title f40" });
+  expect(byId).toHaveBeenCalledTimes(4);
+  expect(byId).toHaveBeenLastCalledWith(
+    "key",
+    ["f40"],
+    expect.any(AbortSignal),
+  );
+  expect(titles(favorites)).toEqual(columnOrder(["new", ...ids]));
+});
+
+test("reading the loaded favorites again asks GIPHY for at most 100 IDs at a time", async () => {
+  pages.mockResolvedValue(page(["new"]));
+  const ids = Array.from({ length: 120 }, (_, n) => `f${n}`);
+  const account = favoritesAccount(ids);
+  const { dialog } = show({ account });
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  await panel(dialog, "Favorites").findByRole("button", { name: "Title f19" });
+  await readFavoritesTo(dialog, "f119");
+  fireEvent.click(dialog().getByRole("tab", { name: "GIPHY" }));
+  fireEvent.click(starOf(panel(dialog, "GIPHY"), "Title new"));
+  await waitFor(() => expect(account.addGifFavorite).toHaveBeenCalled());
+  byId.mockClear();
+  fireEvent.click(dialog().getByRole("tab", { name: "Favorites" }));
+  await panel(dialog, "Favorites").findByRole("button", { name: "Title new" });
+  const order = ["new", ...ids];
+  expect(byId.mock.calls.map(([, wanted]) => wanted)).toEqual([
+    order.slice(0, 100),
+    order.slice(100),
+  ]);
+});
+
 const pastedId = "xT4uQulxzV39haRFjG";
 
 async function paste(dialog: () => ReturnType<typeof within>, text: string) {

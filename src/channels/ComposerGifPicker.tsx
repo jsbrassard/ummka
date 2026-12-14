@@ -123,6 +123,8 @@ const searchDelay = 300;
 const pageMargin = 240;
 // Favorites are read again by ID in slices, most recently starred first.
 const favoriteBatch = 20;
+// GIPHY's Get GIFs by ID accepts at most 100 IDs. The host refuses more.
+const maxIdsPerRead = 100;
 // Pages left empty by the host's filter or by repeats, read in a row before
 // waiting for the reader to ask for more.
 const emptyPageLimit = 5;
@@ -726,10 +728,15 @@ export function ComposerGifPicker({
   const continueAfterRender = useEffectEvent(continueList);
   useLayoutEffect(() => continueAfterRender(feed, online), [feed, online]);
 
+  /**
+   * Reads `count` saved IDs from `from`. `keep` leaves the shown GIFs in place
+   * while the slices are read again, such as after a new star.
+   */
   function loadFavorites(
     ids: readonly string[],
     from: number,
     count = favoriteBatch,
+    keep = false,
   ) {
     favoriteReading.current?.abort();
     const read = new AbortController();
@@ -737,19 +744,27 @@ export function ComposerGifPicker({
     const slice = ids.slice(from, from + count);
     const key = gifKey;
     setFavoriteFeed((shown) =>
-      from === 0 || shown?.ids !== ids || shown.key !== key
+      shown?.key !== key || (!keep && (from === 0 || shown.ids !== ids))
         ? { key, ids, loaded: 0, items: [], missing: [], status: "loading" }
-        : { ...shown, status: "loading" },
+        : { ...shown, ids, loaded: from, status: "loading" },
     );
-    readGifsById(key, slice, read.signal).then(
-      (gifs) => {
+    const parts: string[][] = [];
+    for (let at = 0; at < slice.length; at += maxIdsPerRead)
+      parts.push(slice.slice(at, at + maxIdsPerRead));
+    Promise.all(parts.map((part) => readGifsById(key, part, read.signal))).then(
+      (results) => {
         if (read.signal.aborted) return;
+        const gifs = results.flat();
         setFavoriteFeed((shown) => {
           if (shown?.ids !== ids || shown.key !== key) return shown;
-          const known = new Set(shown.items.map((gif) => gif.id));
           // A GIF that GIPHY no longer returns is left out, not unstarred.
           // The reader can remove it to free its place in the list.
           const returned = new Set(gifs.map((gif) => gif.id));
+          const asked = new Set(slice);
+          const items = shown.items.filter(
+            (gif) => !asked.has(gif.id) || returned.has(gif.id),
+          );
+          const known = new Set(items.map((gif) => gif.id));
           const added = gifs.filter(
             (gif) => !known.has(gif.id) && known.add(gif.id),
           );
@@ -757,9 +772,9 @@ export function ComposerGifPicker({
             key,
             ids,
             loaded: from + slice.length,
-            items: [...shown.items, ...added],
+            items: [...items, ...added],
             missing: [
-              ...shown.missing,
+              ...shown.missing.filter((id) => !asked.has(id)),
               ...slice.filter((id) => !returned.has(id)),
             ],
             status: "ready",
@@ -802,6 +817,36 @@ export function ComposerGifPicker({
     });
   }
 
+  /**
+   * New stars shift the saved IDs after them. The loaded slices now end after
+   * the last loaded ID still saved. Read them again from the first ID not yet
+   * read, keeping the shown GIFs until the new ones arrive. GIFs kept from a
+   * refresh still in flight count as read.
+   */
+  function refreshFavorites(shown: FavoriteFeed, ids: readonly string[]) {
+    const read = new Set([
+      ...shown.ids.slice(0, shown.loaded),
+      ...shown.items.map((gif) => gif.id),
+      ...shown.missing,
+    ]);
+    let loaded = 0;
+    for (const [at, id] of ids.entries()) if (read.has(id)) loaded = at + 1;
+    const from = ids.findIndex((id) => !read.has(id));
+    if (from >= 0 && from < loaded) {
+      loadFavorites(ids, from, loaded - from, true);
+      return;
+    }
+    // The new IDs follow the loaded slices. The continuation reads them.
+    const reading = favoriteReading.current;
+    if (reading && !reading.signal.aborted) reading.abort();
+    setFavoriteFeed({
+      ...shown,
+      ids,
+      loaded,
+      status: shown.status === "loading" ? "ready" : shown.status,
+    });
+  }
+
   const followFavorites = useEffectEvent(
     (
       current: Tab,
@@ -826,12 +871,20 @@ export function ComposerGifPicker({
       }
       const shown = favoriteFeed;
       const known = new Set(shown?.ids);
-      // A star added since the read began needs the list from the start.
-      // A pending unstar only hides its GIF; dropFavorite follows a confirmed one.
+      const newStars = list.ids.some((id) => !known.has(id));
+      // A star added since the read began moves the loaded slices. They are
+      // read again in the saved order. A pending unstar only hides its GIF;
+      // dropFavorite follows a confirmed one.
       if (
+        shown?.key === key &&
+        (shown.loaded || shown.items.length) &&
+        newStars
+      )
+        refreshFavorites(shown, list.ids);
+      else if (
         !shown ||
         shown.key !== key ||
-        list.ids.some((id) => !known.has(id)) ||
+        newStars ||
         (!shown.items.length &&
           shown.status === "loading" &&
           favoriteReading.current?.signal.aborted !== false)
@@ -1288,7 +1341,12 @@ export function ComposerGifPicker({
                       type="button"
                       onClick={() => {
                         if (online)
-                          loadFavorites(favoriteFeed.ids, favoriteFeed.loaded);
+                          loadFavorites(
+                            favoriteFeed.ids,
+                            favoriteFeed.loaded,
+                            favoriteBatch,
+                            true,
+                          );
                       }}
                     >
                       {text.retry}
