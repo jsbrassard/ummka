@@ -277,7 +277,6 @@ function mount(
     reactions?: Reaction[];
     quickReactions?: boolean | null;
     emojiPickerEnabled?: boolean;
-    gif?: string;
     editWindowSeconds?: string;
     serverVersion?: string;
     serverPolicy?: TeamWorkspace["policy"]["server"];
@@ -874,8 +873,6 @@ function mount(
               MaxNotificationsPerChannel: "5",
             }),
             EnableEmojiPicker: String(options.emojiPickerEnabled ?? true),
-            EnableGifPicker: "true",
-            GiphySdkKey: options.gif,
             EnableUserStatuses: String(
               options.presenceEnabled ?? Boolean(options.presence),
             ),
@@ -28729,11 +28726,3 @@ test.each(["inbox", "channel"] as const)(
     );
   },
 );
-
-test.each([undefined, "k"])("GIF %s", async (gif) => {
-  mount(true, true, { directoryPermissions: ownPostRights, gif });
-  await invokeOwnAction(root.message, "Edit");
-  await screen.findByLabelText("Edit message");
-  const shown = screen.queryAllByRole("button", { name: "Insert GIF" });
-  expect(shown).toHaveLength(gif ? 2 : 0);
-});
